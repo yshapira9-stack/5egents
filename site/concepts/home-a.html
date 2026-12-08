@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>קונספט A · Atelier Noir — שפירא</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Frank+Ruhl+Libre:wght@400;500;700;900&family=Heebo:wght@300;400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#0e0d0c; --panel:#161412; --line:rgba(201,169,106,.28);
+    --txt:#f3efe8; --muted:#a39d92; --gold:#c9a96a; --gold-d:#a8884a;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{font-family:'Heebo',sans-serif;background:var(--bg);color:var(--txt);line-height:1.7;-webkit-font-smoothing:antialiased}
+  .serif{font-family:'Frank Ruhl Libre',serif}
+  img{display:block;max-width:100%}
+  a{color:inherit;text-decoration:none}
+  .wrap{max-width:1240px;margin:0 auto;padding:0 32px}
+  .eyebrow{font-size:.78rem;letter-spacing:.32em;text-transform:uppercase;color:var(--gold);font-weight:500}
+  .btn{display:inline-flex;align-items:center;gap:9px;padding:15px 34px;border-radius:2px;font-weight:500;font-size:.98rem;transition:.25s;border:1px solid transparent;cursor:pointer}
+  .btn-gold{background:var(--gold);color:#17130c}
+  .btn-gold:hover{background:var(--gold-d)}
+  .btn-line{border-color:rgba(243,239,232,.3);color:var(--txt)}
+  .btn-line:hover{border-color:var(--gold);color:var(--gold)}
+
+  header{position:absolute;top:0;left:0;right:0;z-index:10;padding:26px 0}
+  .nav{display:flex;align-items:center;justify-content:space-between;gap:28px}
+  .nav img{height:42px;filter:brightness(0) invert(1);opacity:.95}
+  .nav nav{display:flex;gap:30px;font-size:.95rem;color:#e7e2d9}
+  .nav nav a{position:relative;padding:4px 0;transition:.2s}
+  .nav nav a:hover{color:var(--gold)}
+
+  .hero{position:relative;min-height:100vh;display:flex;align-items:center;overflow:hidden}
+  .hero::before{content:"";position:absolute;inset:0;background:
+     linear-gradient(90deg,rgba(14,13,12,.95) 8%,rgba(14,13,12,.55) 55%,rgba(14,13,12,.2) 100%),
+     url('../assets/images/bench-hero.png') center/cover}
+  .hero::after{content:"";position:absolute;inset:0;background:radial-gradient(120% 80% at 80% 50%,transparent 40%,rgba(14,13,12,.6) 100%)}
+  .hero .wrap{position:relative;z-index:2;padding-top:120px;padding-bottom:60px}
+  .hero h1{font-size:clamp(2.8rem,6.5vw,5.6rem);line-height:1.04;font-weight:900;letter-spacing:-.02em;margin:22px 0 26px;max-width:14ch}
+  .hero h1 em{font-style:italic;color:var(--gold);font-weight:500}
+  .hero p{font-size:1.18rem;color:var(--muted);max-width:46ch;margin-bottom:38px}
+  .acts{display:flex;gap:16px;flex-wrap:wrap}
+
+  .strip{border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:var(--panel)}
+  .strip .wrap{display:flex;flex-wrap:wrap;gap:30px;justify-content:space-between;padding:34px 32px}
+  .stat b{display:block;font-family:'Frank Ruhl Libre',serif;font-size:2.4rem;color:var(--gold);line-height:1}
+  .stat span{font-size:.9rem;color:var(--muted)}
+
+  section.block{padding:120px 0}
+  .head{max-width:620px;margin:0 auto 64px;text-align:center}
+  .head h2{font-size:clamp(2rem,4vw,3.1rem);font-weight:900;margin:16px 0 14px;letter-spacing:-.01em}
+  .head p{color:var(--muted)}
+  .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:26px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:3px;overflow:hidden;transition:.3s}
+  .card:hover{transform:translateY(-6px);border-color:var(--gold)}
+  .card .ph{height:230px;overflow:hidden}
+  .card .ph img{width:100%;height:100%;object-fit:cover;transition:.5s}
+  .card:hover .ph img{transform:scale(1.06)}
+  .card .bd{padding:28px}
+  .card .k{font-size:.74rem;letter-spacing:.2em;text-transform:uppercase;color:var(--gold)}
+  .card h3{font-family:'Frank Ruhl Libre',serif;font-size:1.5rem;margin:12px 0 10px;font-weight:700}
+  .card p{color:var(--muted);font-size:.96rem;margin-bottom:18px}
+  .card .go{color:var(--gold);font-size:.92rem;font-weight:500}
+
+  .cta{position:relative;padding:130px 0;text-align:center;overflow:hidden}
+  .cta::before{content:"";position:absolute;inset:0;background:linear-gradient(rgba(14,13,12,.82),rgba(14,13,12,.82)),url('../assets/images/ring-hero.png') center/cover;filter:saturate(.9)}
+  .cta .wrap{position:relative;z-index:2}
+  .cta h2{font-family:'Frank Ruhl Libre',serif;font-size:clamp(2.2rem,5vw,3.6rem);font-weight:700;margin:16px 0 20px}
+  .cta p{color:#d8d2c7;max-width:46ch;margin:0 auto 34px}
+  footer{padding:50px 0;border-top:1px solid var(--line);color:var(--muted);font-size:.9rem;text-align:center}
+
+  @media(max-width:820px){
+    .nav nav{display:none}
+    .cards{grid-template-columns:1fr}
+    .hero h1{font-size:clamp(2.4rem,9vw,3.4rem)}
+  }
+</style>
+</head>
+<body>
+
+<header><div class="wrap nav">
+  <img src="../assets/images/logo.png" alt="שפירא">
+  <nav>
+    <a href="../courses.html">קורסים</a>
+    <a href="../workshops.html">סדנאות</a>
+    <a href="../gallery.html">גלריה</a>
+    <a href="../about.html">אודות</a>
+    <a href="../contact.html">צור קשר</a>
+  </nav>
+  <a href="https://wa.me/972779968693" class="btn btn-gold">הרשמה</a>
+</div></header>
+
+<section class="hero"><div class="wrap">
+  <span class="eyebrow">בית הספר לצורפות · תל אביב</span>
+  <h1 class="serif">האמנות של <em>ליצור</em> יופי במו ידיך</h1>
+  <p>קורסים מקצועיים וסדנאות אצל יניב וטלי שפירא. מסורת הצורפות פוגשת עיצוב עכשווי — מהסקיצה הראשונה ועד התכשיט שעל היד.</p>
+  <div class="acts">
+    <a href="../courses.html" class="btn btn-gold">גלו את הקורסים</a>
+    <a href="https://wa.me/972779968693" class="btn btn-line">דברו איתנו</a>
+  </div>
+</div></section>
+
+<div class="strip"><div class="wrap">
+  <div class="stat"><b>20+</b><span>שנות הוראה</span></div>
+  <div class="stat"><b>1000+</b><span>בוגרים</span></div>
+  <div class="stat"><b>7</b><span>קורסים וסדנאות</span></div>
+  <div class="stat"><b>★ 4.9</b><span>דירוג ממליצים</span></div>
+</div></div>
+
+<section class="block"><div class="wrap">
+  <div class="head">
+    <span class="eyebrow">המסלולים שלנו</span>
+    <h2 class="serif">בחרו את הדרך שלכם אל המקצוע</h2>
+    <p>ממסלול הסמכה שנתי ועד קורסי העמקה ממוקדים — בקבוצות קטנות ובליווי אישי.</p>
+  </div>
+  <div class="cards">
+    <article class="card"><div class="ph"><img src="../assets/images/bench-hero.png" alt=""></div><div class="bd">
+      <span class="k">קורס שנתי</span><h3>צורפות למתחילים</h3>
+      <p>הבסיס המלא: עבודת מתכת, הלחמה, ליטוש ושיבוץ — עד תכשיט שלם.</p><span class="go">לפרטים ←</span></div></article>
+    <article class="card"><div class="ph"><img src="../assets/images/custom-2.png" alt=""></div><div class="bd">
+      <span class="k">העמקה</span><h3>גילוף בשעווה</h3>
+      <p>טכניקת ה-wax carving ליצירת אבטיפוס מדויק לתכשיטים מורכבים.</p><span class="go">לפרטים ←</span></div></article>
+    <article class="card"><div class="ph"><img src="../assets/images/cad-sketch.png" alt=""></div><div class="bd">
+      <span class="k">דיגיטלי</span><h3>עיצוב ב-Rhino</h3>
+      <p>מידול תלת-ממד והדמיות — היכולת שהפכה לחובה בשוק התכשיטים.</p><span class="go">לפרטים ←</span></div></article>
+  </div>
+</div></section>
+
+<section class="cta"><div class="wrap">
+  <span class="eyebrow">מוכנים להתחיל?</span>
+  <h2>בואו ניצור משהו יפה ביחד</h2>
+  <p>השאירו פרטים או דברו איתנו ישירות — נעזור לכם לבחור את הקורס או הסדנה הנכונים.</p>
+  <a href="https://wa.me/972779968693" class="btn btn-gold">דברו איתנו בוואטסאפ</a>
+</div></section>
+
+<footer>© 2026 בית הספר לצורפות יניב וטלי שפירא · קונספט A — Atelier Noir</footer>
+
+</body>
+</html>
