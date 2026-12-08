@@ -1,80 +1,87 @@
 # שכבת חיבור WhatsApp לדני
 
-קוד Node (בלי תלויות חיצוניות) שמחבר את דני ל-**WhatsApp Cloud API של Meta** —
-שליחת הודעות וקבלתן. מוכן לרגע שפרטי הגישה יגיעו.
+קוד Node (בלי תלויות חיצוניות) שמחבר את דני ל-**WhatsApp Business Platform
+דרך 360dialog** (BSP — לא Meta ישירות, ולא דרך פיקס). ✅ **מקצה לקצה עובד
+וחי** (webhook → Claude → תשובה, דרך Railway), על מספר בדיקה זמני של Meta —
+⏳ אבל **חסום זמנית** עד שMeta יאשרו את שם התצוגה (ראה "מצב נוכחי" למטה).
+
+**רקע:** בהתחלה תוכנן מודל שבו פיקס (fixdigital) מנהל את מספר הוואטסאפ
+ומעביר אלינו webhook (ראה `receive.mjs`). פיקס סירבו לתת גישת בוט למספר
+שלהם, ולכן עברנו ל-**360dialog** — ספק (BSP) שנותן גישה ישירה ל-WhatsApp
+Business Platform, עם payload זהה ל-Meta Cloud API אבל endpoint משלו
+(`waba-v2.360dialog.io`) ואימות דרך header `D360-API-KEY` (לא
+`Authorization: Bearer`).
 
 ## קבצים
 
 | קובץ | תפקיד |
 |------|-------|
-| `config.mjs` | טוען `.env`, חושף `config`, `graphUrl()`, `normalizeNumber()`, `assertConfigured()`. |
-| `send.mjs` | `sendText(to, body)` ו-`sendImage(to, file\|url, caption)` (כולל העלאת מדיה מקומית). |
+| `config.mjs` | טוען `.env`, חושף `config`, `apiUrl()`, `normalizeNumber()`, `assertConfigured()`. |
+| `send.mjs` | `sendText(to, body)` ו-`sendImage(to, file\|url, caption)` (כולל העלאת מדיה מקומית). ✅ עובד. |
 | `group.mjs` | `sendHandoff()` — שולח את הודעת הסיכום ליניב + סטודיו + לקוח. |
-| `receive.mjs` | **מקלט webhook בפורמט fixdigital** — מקבל ליד/הודעה נכנסת (GET query או POST urlencoded/JSON), מאמת secret דרך header מותאם, ומפענח שדות גמיש. |
+| `receive.mjs` | פענוח webhook נכנס — תומך גם בפורמט **360dialog/Meta Cloud API** (חי, `parseD360Body`) וגם בפורמט הישן של פיקס (לתאימות). ✅ נבדק. |
 
 ## משתני סביבה (ב-`.env` שבשורש — מוחרג מגיט)
 
 ```
-WHATSAPP_BUSINESS_NUMBER=+972526935619   # ✅ כבר הוגדר
+WHATSAPP_BUSINESS_NUMBER=+972526935619   # ✅ כבר הוגדר (מספר עסקי סופי, לא זה שבשימוש כרגע)
 YANIV_WHATSAPP=+972509900216             # ✅ כבר הוגדר
 STUDIO_WHATSAPP=+972515010839            # ✅ כבר הוגדר
-WHATSAPP_TOKEN=                          # ⬜ Access Token (סודי) — חסר
-WHATSAPP_PHONE_NUMBER_ID=                # ⬜ Phone Number ID מ-Meta — חסר
+D360_API_KEY=                            # ✅ מולא — מ-360dialog Hub (Direct API Access)
+D360_BASE_URL=https://waba-v2.360dialog.io  # ברירת מחדל
+WHATSAPP_TEST_NUMBER=+15553852038        # מספר בדיקה זמני של Meta (עד שיהיה סים אמיתי)
 WHATSAPP_VERIFY_TOKEN=dani-verify        # מחרוזת חופשית לאימות ה-webhook
-WHATSAPP_API_VERSION=v21.0               # אופציונלי
 ```
 
-את `WHATSAPP_TOKEN` ו-`WHATSAPP_PHONE_NUMBER_ID` מקבלים מלוח הבקרה
-**Meta for Developers → WhatsApp** אחרי אימות המספר.
+את `D360_API_KEY` מקבלים מ-**360dialog Hub → הערוץ → Direct API Access →
+Generate API key**.
 
-## בדיקה עכשיו (בלי טוקן) — `--dry-run`
+## בדיקה עכשיו — `--dry-run` או שליחה חיה
 
 ```bash
 node "דני/whatsapp/send.mjs" 0509900216 "שלום, כאן דני 🙂" --dry-run
-node "דני/whatsapp/send.mjs" --image 0509900216 "yuval/outputs/....png" "הדמיה" --dry-run
+node "דני/whatsapp/send.mjs" 0509900216 "שלום, כאן דני 🙂"              # ✅ שליחה אמיתית — נבדק ועובד
+node "דני/whatsapp/send.mjs" --image 0509900216 "yuval/outputs/....png" "הדמיה"
 node "דני/whatsapp/group.mjs" "🔔 ליד מוכן" --client 0501234567 --dry-run
 ```
 
 `--dry-run` מדפיס את ה-payload שהיה נשלח, בלי לקרוא ל-API. מספר ישראלי מקומי
-(0XX) מומר אוטומטית לבינלאומי (972XX).
+(0XX) מומר אוטומטית לבינלאומי (972XX). **הערה:** שליחה חיה למספר שלא פתח
+שיחה איתנו קודם (בתוך חלון 24 שעות) דורשת תבנית מאושרת של Meta.
 
-## הפעלה אמיתית (כשהטוקן יגיע)
+## מצב נוכחי (14.7.2026) — הכל עובד מקצה לקצה, חוץ מאישור Meta
 
-1. מלא `WHATSAPP_TOKEN` ו-`WHATSAPP_PHONE_NUMBER_ID` ב-`.env`.
-2. שלח: `node "דני/whatsapp/send.mjs" 0509900216 "היי"` (בלי `--dry-run`).
-3. webhook נכנס: `node "דני/whatsapp/receive.mjs"` — צריך URL ציבורי
-   (deploy או מנהרת ngrok/cloudflared) שתירשם בלוח הבקרה של Meta תחת ה-path
-   `/webhook`, עם אותו `WHATSAPP_VERIFY_TOKEN`.
+1. ✅ **אירוח ציבורי** — Railway, `5egents-production.up.railway.app`
+   (branch `add-dani-agent`, כל משתני הסביבה מוזנו ב-Railway Variables).
+2. ✅ **`receive.mjs` תומך בפורמט 360dialog/Meta Cloud API** (`parseD360Body`) —
+   נבדק חי: webhook נכנס מתקבל, מפוענח נכון (name/phone/message), ומועבר
+   ל-Claude. `server.mjs` תומך גם ב-handshake `hub.mode=subscribe`/
+   `hub.verify_token`/`hub.challenge` הסטנדרטי של Meta.
+3. ✅ **ה-webhook רשום** בממשק 360dialog Hub (Direct API Access → Set webhook)
+   לכתובת `https://5egents-production.up.railway.app/webhook`.
+4. ⏳ **חסום זמנית** — Meta עדיין לא אישרו את שם התצוגה **"yaniv shapira"**
+   של מספר הבדיקה (לא "my art stydio ltd" — זה רק שם החשבון ב-360dialog).
+   הודעה ראשונה בשיחה בדרך כלל עוברת, אבל הודעות המשך נכשלות עם שגיאת API
+   `(#131037) WhatsApp provided number needs display name approval before
+   message can be sent`. **אין מה לעשות מלבד לחכות** (עד 5 ימי עסקים) —
+   לא באג בקוד. **לא ניתן לערוך את שם התצוגה בזמן שהוא בבדיקה** (ניסינו —
+   360dialog חוסם עם השגיאה "Display name can't be edited while it is
+   being reviewed"). לפי אתר העסק (`my-studio.co.il`), הלוגו הרשמי הוא
+   **"Shapira"** — אם "yaniv shapira" יידחה, זה השם לנסות בסבב הבא (תואם
+   ללוגו בדיוק, לפי כלל ההתאמה של Meta). שים לב: אחרי אישור מוצלח יש
+   Cooldown של 30 יום בין שינויי שם.
+5. **מספר ייצור אמיתי** — להחליף את מספר הבדיקה הזמני של Meta במספר סים
+   אמיתי, כשנרצה לצאת לאוויר בפועל (גם הוא יעבור תהליך אישור דומה).
 
-## מקלט ה-webhook של fixdigital (`receive.mjs`)
-
-מודל החיבור שאושר ע"י פיקס: לקוח → וואטסאפ → fixdigital → **webhook לכאן**.
-פיקס שולח את הליד לכתובת ה-URL שתגדיר אצלם (אוטומציה), ב-GET או POST, עם
-header/ים מותאמים לאימות.
-
-משתני סביבה:
-```
-FIXDIGITAL_WEBHOOK_SECRET=         # סוד משותף; פיקס שולח אותו בכותרת
-FIXDIGITAL_WEBHOOK_HEADER=x-webhook-secret   # שם הכותרת (ברירת מחדל)
-WHATSAPP_WEBHOOK_PORT=3030         # פורט מקומי (אופציונלי)
-```
-
-הרצה ובדיקה מקומית:
-```bash
-FIXDIGITAL_WEBHOOK_SECRET=testsecret node "דני/whatsapp/receive.mjs"
-# GET:  curl "http://localhost:3030/webhook?name=ניב&phone=0509900216&secret=testsecret"
-# POST: curl -X POST http://localhost:3030/webhook -H "x-webhook-secret: testsecret" \
-#         -H "Content-Type: application/x-www-form-urlencoded" --data "name=ניב&phone=05..."
-```
-בלי secret נכון → `401`. נבדק: GET/POST נקלטים, השדות מפוענחים, אימות עובד.
-
-**להפעלה אמיתית:** צריך כתובת URL ציבורית (VPS / מנהל מנהרה) לרשום בממשק פיקס,
-ולהגדיר שם את ה-header עם אותו `FIXDIGITAL_WEBHOOK_SECRET`. שליחת התשובה חזרה
-ללקוח תיעשה דרך ה-API של פיקס (endpoint שעדיין נקבל מהם).
+**מלכודת שכבר נתקלנו בה:** אם עורכים משתני סביבה ב-Railway דרך ה-"Raw
+Editor" עם ערכים ארוכים — ייתכן קלקול (הערך נשמר עם תווי מסכה `•` במקום
+הערך האמיתי, גורם לשגיאת `Cannot convert argument to a ByteString`
+ב-`fetch`). במקרה כזה — לערוך את המשתנה הספציפי ישירות (לא ב-Raw Editor)
+ולוודא שהערך שנשמר תואם למקור.
 
 ## ⚠️ מגבלת קבוצות
 
-WhatsApp Cloud API **לא תומך ביצירת קבוצות** פרוגרמטית. לכן `sendHandoff()`
+WhatsApp Business Platform **לא תומך ביצירת קבוצות** פרוגרמטית. לכן `sendHandoff()`
 שולח את הודעת הסיכום ליניב, לסטודיו וללקוח **בנפרד**, ויניב פותח את הקבוצה ידנית.
 אם בעתיד יחובר ספק לא-רשמי שתומך בקבוצות (Baileys / whatsapp-web.js) — אפשר
 להחליף את המימוש ב-`group.mjs`.
