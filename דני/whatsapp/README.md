@@ -121,9 +121,9 @@ CONV_DIR=/data/conversations
 3. שולח התראה לאחראי התחום:
 
 ```
-HANDOFF_JEWELRY_TO=+972509900216,+972515010839   # תכשיטים — יניב + נציג/ה
-HANDOFF_STUDIES_TO=+972512010839                 # לימודים — יועץ הלימודים
-HANDOFF_WORKSHOPS_TO=+972515010839               # סדנאות
+HANDOFF_JEWELRY_TO=+9725XXXXXXXX,+9725YYYYYYYY   # תכשיטים — יניב + נציג/ה
+HANDOFF_STUDIES_TO=+9725ZZZZZZZZ                 # לימודים — יועץ הלימודים
+HANDOFF_WORKSHOPS_TO=+9725YYYYYYYY               # סדנאות
 HANDOFF_TEMPLATE=lead_alert                      # תבנית מאושרת (UTILITY, he)
 HANDOFF_TEMPLATE_LANG=he
 ```
