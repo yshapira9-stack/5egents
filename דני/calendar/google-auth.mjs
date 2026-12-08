@@ -25,12 +25,16 @@ export function signJwt({ clientEmail, privateKey, scope = SCOPE, now = Math.flo
 }
 
 function loadServiceAccount(keyFile) {
-  const full = path.resolve(PROJECT_ROOT, keyFile);
-  let raw;
-  try {
-    raw = fs.readFileSync(full, "utf8");
-  } catch (err) {
-    throw new Error(`could not read service account key file: ${keyFile} (${err.message})`);
+  let raw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON; // ב-Railway: התוכן עצמו, בלי קובץ
+  if (raw) {
+    keyFile = "GOOGLE_SERVICE_ACCOUNT_JSON";
+  } else {
+    const full = path.resolve(PROJECT_ROOT, keyFile);
+    try {
+      raw = fs.readFileSync(full, "utf8");
+    } catch (err) {
+      throw new Error(`could not read service account key file: ${keyFile} (${err.message})`);
+    }
   }
   let data;
   try {

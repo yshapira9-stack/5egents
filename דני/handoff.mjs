@@ -25,6 +25,21 @@ export const DOMAINS = {
   workshops: { label: "סדנאות", agent: "yehuda", env: "HANDOFF_WORKSHOPS_TO" },
 };
 
+// תחום הליד/היומן: מה שהסוכן ציין, אחרת ברירת מחדל לפי הסוכן.
+export function resolveDomain(domain, agent) {
+  return DOMAINS[domain] ? domain : agent === "yehuda" ? "studies" : "jewelry";
+}
+
+// "יום חמישי, 10.12 בשעה 11:00" — שעון ישראל.
+export function formatSlot(iso) {
+  const d = new Date(iso);
+  const tz = { timeZone: "Asia/Jerusalem" };
+  const weekday = d.toLocaleDateString("he-IL", { ...tz, weekday: "long" });
+  const date = d.toLocaleDateString("he-IL", { ...tz, day: "numeric", month: "numeric" });
+  const time = d.toLocaleTimeString("he-IL", { ...tz, hour: "2-digit", minute: "2-digit", hour12: false });
+  return `${weekday}, ${date} בשעה ${time}`;
+}
+
 export function recipients(domain) {
   return (process.env[DOMAINS[domain].env] || "")
     .split(",").map((s) => s.trim()).filter(Boolean);
@@ -36,12 +51,15 @@ function oneLine(s, max) {
 }
 
 export async function handleLead({ lead, agent, clientPhone, leadsDir }, { dryRun = false } = {}) {
-  let domain = lead.domain;
-  if (!DOMAINS[domain]) domain = agent === "yehuda" ? "studies" : "jewelry";
+  const domain = resolveDomain(lead.domain, agent);
   const d = DOMAINS[domain];
   const phone = "+" + normalizeNumber(clientPhone);
   const name = oneLine(lead.name, 60) || "לא ידוע";
+  const meeting = !lead.meeting ? null
+    : lead.meeting_status === "booked" ? `📅 שיחה נקבעה ביומן: ${formatSlot(lead.meeting)}`
+    : `⚠️ ביקש שיחה ב-${formatSlot(lead.meeting)} אבל השעה נתפסה — לתאם ידנית`;
   const summary = oneLine([
+    meeting,
     lead.summary,
     lead.interest && `עניין: ${lead.interest}`,
     lead.city && `עיר: ${lead.city}`,

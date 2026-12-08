@@ -3,14 +3,23 @@ import path from "node:path";
 import { loadEnv, PROJECT_ROOT } from "../lib/env.mjs";
 
 // config.mjs — הגדרות חיבור היומן (Google Calendar) לפי תחום.
-// שני תחומים אפשריים: "jewelry" (תכשיטים, לדני) ו-"studies" (לימודים+סדנאות, ליהודה).
-// שני התחומים חולקים אותו Service Account אבל כל אחד עם יומן Google Calendar נפרד.
+// שלושה תחומים: "jewelry" (תכשיטים, לדני), "studies" (לימודים) ו-"workshops"
+// (סדנאות) — שני האחרונים של יהודה. כולם חולקים אותו Service Account אבל כל אחד
+// עם יומן Google Calendar משלו. סדנאות בלי WORKSHOPS_CALENDAR_ID נופלות ליומן הלימודים.
+//
+// פרטי ה-Service Account: קובץ JSON (GOOGLE_SERVICE_ACCOUNT_KEY_FILE, מקומי) או
+// התוכן עצמו במשתנה GOOGLE_SERVICE_ACCOUNT_JSON (ב-Railway, שם אין קבצים מחוץ לגיט).
 
 export { PROJECT_ROOT };
 
 loadEnv();
 
-const DOMAINS = ["jewelry", "studies"];
+export const DOMAINS = ["jewelry", "studies", "workshops"];
+const CALENDAR_ENV = {
+  jewelry: "JEWELRY_CALENDAR_ID",
+  studies: "STUDIES_CALENDAR_ID",
+  workshops: "WORKSHOPS_CALENDAR_ID",
+};
 
 // קורא משתנה סביבה כמספר שלם חיובי. אם המשתנה לא הוגדר (או ריק) — מחזיר ברירת
 // מחדל. אם הוגדר אבל הערך לא תקין (לא מספר שלם חיובי) — זורק שגיאה ברורה, כדי
@@ -27,14 +36,15 @@ function positiveIntEnv(name, fallback) {
 
 export function getConfig(domain) {
   if (!DOMAINS.includes(domain)) {
-    throw new Error(`unknown calendar domain: "${domain}" (expected "jewelry" or "studies")`);
+    throw new Error(`unknown calendar domain: "${domain}" (expected "jewelry", "studies" or "workshops")`);
   }
-  const calendarId =
-    domain === "jewelry" ? process.env.JEWELRY_CALENDAR_ID : process.env.STUDIES_CALENDAR_ID;
+  const calendarId = process.env[CALENDAR_ENV[domain]] ||
+    (domain === "workshops" ? process.env.STUDIES_CALENDAR_ID : "");
   return {
     domain,
     calendarId: calendarId || "",
     serviceAccountKeyFile: process.env.GOOGLE_SERVICE_ACCOUNT_KEY_FILE || "",
+    serviceAccountJson: process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "",
     blockTitle: process.env.CALENDAR_BLOCK_TITLE || "פניות לקוחות",
     slotMinutes: positiveIntEnv("CALENDAR_SLOT_MINUTES", 15),
     lookaheadDays: positiveIntEnv("CALENDAR_LOOKAHEAD_DAYS", 14),
@@ -45,9 +55,11 @@ export function getConfig(domain) {
 export function assertConfigured(config) {
   const missing = [];
   if (!config.calendarId) {
-    missing.push(config.domain === "jewelry" ? "JEWELRY_CALENDAR_ID" : "STUDIES_CALENDAR_ID");
+    missing.push(CALENDAR_ENV[config.domain]);
   }
-  if (!config.serviceAccountKeyFile) {
+  if (config.serviceAccountJson) {
+    // התוכן עצמו סופק במשתנה סביבה — אין קובץ לבדוק.
+  } else if (!config.serviceAccountKeyFile) {
     missing.push("GOOGLE_SERVICE_ACCOUNT_KEY_FILE");
   } else if (!fs.existsSync(path.resolve(PROJECT_ROOT, config.serviceAccountKeyFile))) {
     missing.push(`GOOGLE_SERVICE_ACCOUNT_KEY_FILE (file not found: ${config.serviceAccountKeyFile})`);
@@ -58,4 +70,9 @@ export function assertConfigured(config) {
       ". (אפשר לבדוק בלי פרטי גישה עם הדגל --dry-run)"
     );
   }
+}
+
+// האם היומן של התחום מוגדר — בלי לזרוק (לשימוש השרת, שמציע תיאום רק כשיש יומן).
+export function isConfigured(domain) {
+  try { assertConfigured(getConfig(domain)); return true; } catch { return false; }
 }

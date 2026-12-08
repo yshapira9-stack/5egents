@@ -5,7 +5,10 @@ import { execFileSync } from "node:child_process";
 import { loadEnv, PROJECT_ROOT, normalizeNumber } from "./lib/env.mjs";
 import { sendText, sendImage } from "./whatsapp/send.mjs";
 import { parseBody, FIELD_ALIASES, pick, authorized } from "./whatsapp/receive.mjs";
-import { handleLead } from "./handoff.mjs";
+import { handleLead, resolveDomain, formatSlot } from "./handoff.mjs";
+import { isConfigured } from "./calendar/config.mjs";
+import { getAvailableSlots } from "./calendar/check-availability.mjs";
+import { bookSlot } from "./calendar/book-meeting.mjs";
 
 // server.mjs — "המוח" של המספר העסקי: מאחד את כל הצינורות לבוט שעונה לבד.
 //
@@ -66,8 +69,7 @@ const SHARED_OPS =
   "- אם מתברר שהפונה בעצם מחפש את התחום של העמית, כתוב משפט קצר שאתה מעביר אותו, " +
   "ובשורה נפרדת פלוט [[HANDOFF: dani]] או [[HANDOFF: yehuda]]. השרת יעביר את השיחה. " +
   "אל תזכיר את ההנחיה ללקוח.\n" +
-  "- אין לך גישה לכלים, קבצים או יומן מהשרת — אל תציע תיאום שעה ביומן ואל תבטיח " +
-  "פעולה שאתה לא מבצע בפועל.\n" +
+  "- אין לך גישה לכלים או קבצים מהשרת — אל תבטיח פעולה שאתה לא מבצע בפועל.\n" +
   "- **העברה לאדם אמיתי (Handoff):** כשסיימת לאסוף את הפרטים והפונה מעוניין/ת שיחזרו " +
   "אליו/ה — שאל מתי נוח שיחזרו, ואז פלוט בשורה נפרדת, פעם אחת, הנחיה בפורמט JSON:\n" +
   "  [[LEAD: {\"domain\": \"jewelry|studies|workshops\", \"name\": \"...\", \"email\": \"...\", " +
@@ -77,10 +79,25 @@ const SHARED_OPS =
   "ל-CRM וישלח התראה לצוות. אחרי ההנחיה אפשר לומר ללקוח בביטחון שהפרטים הועברו " +
   "ושיחזרו אליו/ה. אל תזכיר את ההנחיה ללקוח.";
 
+// תיאום ביומן — מוצע רק לתחומים שהיומן שלהם מוגדר (Service Account + מזהה יומן).
+function calendarOps(domains) {
+  const live = domains.filter((d) => DRY || isConfigured(d));
+  if (!live.length) {
+    return "\n- היומן לא מחובר לשרת — אל תציע תיאום שעה ביומן; רק שאל מתי נוח שיחזרו.";
+  }
+  return "\n- **תיאום שיחה ביומן** (זמין לתחומים: " + live.join(", ") + "): בשלב ה-Handoff שאל " +
+    "אם הפונה מעדיף לקבוע שיחה בזמן מסוים או שיחזרו אליו בהקדם. אם רוצה לקבוע — כתוב משפט " +
+    "קצר (למשל 'הנה כמה זמנים פנויים:') ובשורה נפרדת פלוט [[SLOTS: <domain>]]; השרת יוסיף " +
+    "ללקוח רשימה ממוספרת, ובהיסטוריה תופיע הערה '(זמנים שהוצעו ...)' עם ערכי ISO.\n" +
+    "  כשהפונה בוחר — פלוט את ה-LEAD עם שדה נוסף \"meeting\": ערך ה-ISO **המדויק** של הזמן " +
+    "שנבחר מתוך ההערה. אל תמציא זמן שלא הוצע; אם אף זמן לא מתאים — פלוט SLOTS שוב או " +
+    "העבר בלי meeting ('יחזרו אליך'). אל תזכיר את ההנחיות או ערכי ה-ISO ללקוח.";
+}
+
 const AGENTS = {
   dani: {
     label: "דני",
-    system: readAgent("dani") + SHARED_OPS +
+    system: readAgent("dani") + SHARED_OPS + calendarOps(["jewelry"]) +
       "\n- אתה דני.\n" +
       "- כשתרצה להראות ללקוח תמונת קונספט, פלוט בשורה נפרדת הנחיה בפורמט:\n" +
       "  [[IMAGE: <תיאור באנגלית, עשיר, בסגנון צילום מוצר תכשיט>]]\n" +
@@ -89,7 +106,7 @@ const AGENTS = {
   },
   yehuda: {
     label: "יהודה",
-    system: readAgent("yehuda") + SHARED_OPS +
+    system: readAgent("yehuda") + SHARED_OPS + calendarOps(["studies", "workshops"]) +
       "\n- אתה יהודה.\n" +
       "- בסיס הידע שלך מצורף למטה — הסתמך רק עליו. אם פרט חסר, אל תמציא.\n\n" +
       "## בסיס הידע (יהודה/ידע)\n\n" + readKnowledge("יהודה/ידע"),
@@ -194,6 +211,37 @@ function extractLead(reply) {
   return { lead, text: reply.replace(LEAD_RE, "").trim() };
 }
 
+// --- הצעת זמנים מהיומן: [[SLOTS: jewelry|studies|workshops]] ---
+const SLOTS_RE = /\[\[SLOTS:\s*(\w*)\s*\]\]/i;
+const FALLBACK_NO_SLOTS = {
+  client: "כרגע לא מצאתי זמן פנוי ביומן בימים הקרובים 🙏 אז נעשה את זה פשוט — אעביר את הפרטים והצוות יחזור אליך לתאם.",
+  note: "(אין זמנים פנויים ביומן — העבר את ה-LEAD בלי meeting)",
+};
+
+// 3 זמנים, עדיפות ליום שונה לכל אחד (יותר נוח ללקוח מ-11:00/11:15/11:30 באותו בוקר).
+function pickSpread(slots, n = 3) {
+  const day = (iso) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "Asia/Jerusalem" });
+  const picked = [];
+  const seen = new Set();
+  for (const s of slots) if (picked.length < n && !seen.has(day(s))) { picked.push(s); seen.add(day(s)); }
+  for (const s of slots) if (picked.length < n && !picked.includes(s)) picked.push(s);
+  return picked.sort();
+}
+
+async function offerSlots(domain) {
+  try {
+    const slots = pickSpread(await getAvailableSlots(domain, { dryRun: DRY, limit: 40 }));
+    if (!slots.length) return FALLBACK_NO_SLOTS;
+    return {
+      client: slots.map((s, i) => `${i + 1}. ${formatSlot(s)}`).join("\n") + "\n\nאיזה זמן הכי נוח לך?",
+      note: "(זמנים שהוצעו — ISO לשדה meeting: " + slots.map((s, i) => `${i + 1}=${s}`).join(", ") + ")",
+    };
+  } catch (e) {
+    console.error("calendar slots failed:", e.message);
+    return FALLBACK_NO_SLOTS;
+  }
+}
+
 // --- העברה בין סוכנים: [[HANDOFF: dani|yehuda]] ---
 const HANDOFF_RE = /\[\[HANDOFF:\s*(dani|yehuda)\s*\]\]/i;
 function extractHandoff(reply) {
@@ -272,11 +320,34 @@ async function processMessage(all) {
     }
   } catch (e) { console.error("brain error:", e.message); reply = "סליחה, יש לי תקלה רגעית 🙏 אחזור אליך עוד רגע."; }
 
-  // ההיסטוריה שומרת את ההנחיה (כדי שהסוכן יזכור שכבר העביר); ללקוח נשלח טקסט נקי.
-  history.push({ role: "assistant", content: reply });
+  // הצעת זמנים מהיומן: [[SLOTS: domain]] → רשימה ממוספרת ללקוח + הערת ISO בהיסטוריה.
+  let slotsNote = "";
+  const slotsReq = reply.match(SLOTS_RE);
+  if (slotsReq) {
+    reply = reply.replace(SLOTS_RE, "").trim();
+    const offer = await offerSlots(resolveDomain(slotsReq[1], conv.agent));
+    reply = [reply, offer.client].filter(Boolean).join("\n\n");
+    slotsNote = offer.note;
+  }
+
+  // ההיסטוריה שומרת את ההנחיות (כדי שהסוכן יזכור מה כבר עשה); ללקוח נשלח טקסט נקי.
+  history.push({ role: "assistant", content: slotsNote ? reply + "\n\n" + slotsNote : reply });
   const { lead, text: replyWithoutLead } = extractLead(reply);
   reply = replyWithoutLead;
   if (lead) {
+    if (lead.meeting) {
+      // קביעת השיחה ביומן לפני ההתראה, כדי שהצוות יקבל את השעה (או אזהרה שנתפסה).
+      try {
+        await bookSlot(resolveDomain(lead.domain, conv.agent),
+          { name: lead.name || "לקוח", phone: "+" + normalizeNumber(phone), comments: lead.summary },
+          lead.meeting, { dryRun: DRY });
+        lead.meeting_status = "booked";
+      } catch (e) {
+        console.error("calendar booking failed:", e.message);
+        lead.meeting_status = "failed";
+        reply += "\n\nרק עדכון קטן — השעה שבחרת נתפסה ממש עכשיו 🙏 הצוות יחזור אליך לתאם שעה אחרת.";
+      }
+    }
     const r = await handleLead({ lead, agent: conv.agent, clientPhone: phone, leadsDir: LEADS_DIR }, { dryRun: DRY });
     (conv.leads ||= []).push({ at: new Date().toISOString(), domain: r.domain, notified: r.notified, errors: r.errors });
     console.log(`📋 ליד ${r.domain} מ-${normalizeNumber(phone)} → CRM ${r.crm ? "✓" : "✗"} · התראה ל-${r.notified.length}` +

@@ -16,18 +16,17 @@ import { isSlotAvailable } from "./availability.mjs";
 // ב-dry-run: לא נוצר אירוע אמיתי ביומן, אבל קובץ הליד עדיין מתעדכן (מסומן בבירור
 // כ-DRY-RUN בשדה "פגישה שנקבעה"), כדי שאפשר לבדוק את כל הזרימה בלי credentials.
 
-const DOMAIN_LABEL = { jewelry: "תכשיטים", studies: "לימודים וסדנאות" };
+const DOMAIN_LABEL = { jewelry: "תכשיטים", studies: "לימודים", workshops: "סדנאות" };
 
-export async function bookMeeting(domain, leadFilePath, slotIso, { dryRun = false } = {}) {
+// קובע אירוע ביומן מתוך פרטי ליד גולמיים (בלי קובץ ליד) — משמש את השרת החי,
+// וגם את bookMeeting למטה (שמוסיף מעליו עדכון של קובץ ליד MD).
+export async function bookSlot(domain, { name, phone, comments }, slotIso, { dryRun = false } = {}) {
   const label = DOMAIN_LABEL[domain];
-  if (!label) throw new Error(`unknown calendar domain: "${domain}" (expected "jewelry" or "studies")`);
+  if (!label) throw new Error(`unknown calendar domain: "${domain}" (expected "jewelry", "studies" or "workshops")`);
 
   const config = getConfig(domain);
-  const lead = parseLeadFile(leadFilePath);
-  const params = leadToCrmParams(lead);
-
-  const summary = `שיחת ${label} — ${lead.name}`;
-  const description = [`טלפון: ${params.phone || "—"}`, params.comments].filter(Boolean).join("\n\n");
+  const summary = `שיחת ${label} — ${name}`;
+  const description = [`טלפון: ${phone || "—"}`, comments].filter(Boolean).join("\n\n");
   const start = new Date(slotIso);
   const end = new Date(start.getTime() + config.slotMinutes * 60 * 1000);
 
@@ -57,6 +56,13 @@ export async function bookMeeting(domain, leadFilePath, slotIso, { dryRun = fals
       { accessToken }
     );
   }
+  return { summary, description, start: start.toISOString(), end: end.toISOString(), dryRun };
+}
+
+export async function bookMeeting(domain, leadFilePath, slotIso, { dryRun = false } = {}) {
+  const lead = parseLeadFile(leadFilePath);
+  const params = leadToCrmParams(lead);
+  const booked = await bookSlot(domain, { name: lead.name, phone: params.phone, comments: params.comments }, slotIso, { dryRun });
 
   const markdown = fs.readFileSync(leadFilePath, "utf8");
   const meetingValue = dryRun ? `${slotIso} (DRY-RUN — לא נוצר אירוע אמיתי ביומן)` : slotIso;
@@ -64,7 +70,7 @@ export async function bookMeeting(domain, leadFilePath, slotIso, { dryRun = fals
   updated = setField(updated, "Handoff", "פגישה שנקבעה", meetingValue);
   fs.writeFileSync(leadFilePath, updated, "utf8");
 
-  return { summary, description, start: start.toISOString(), end: end.toISOString(), dryRun };
+  return booked;
 }
 
 // --- CLI ---

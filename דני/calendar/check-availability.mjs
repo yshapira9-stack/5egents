@@ -16,7 +16,8 @@ const DRY_RUN_SLOTS = [
   "2026-08-04T14:00:00+03:00",
 ];
 
-export async function getAvailableSlots(domain, { dryRun = false } = {}) {
+// limit: כמה משבצות לחשב (ברירת מחדל 3). השרת מבקש יותר ומפזר על פני ימים שונים.
+export async function getAvailableSlots(domain, { dryRun = false, limit = 3 } = {}) {
   const config = getConfig(domain);
   if (dryRun) {
     console.log(`DRY-RUN (${domain}) — שעות לדוגמה (בלי לפנות ל-API):`);
@@ -37,6 +38,7 @@ export async function getAvailableSlots(domain, { dryRun = false } = {}) {
     slotMinutes: config.slotMinutes,
     lookaheadDays: config.lookaheadDays,
     now,
+    limit,
   });
 }
 
