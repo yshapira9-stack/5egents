@@ -6,11 +6,14 @@ import { loadEnv, PROJECT_ROOT, normalizeNumber } from "./lib/env.mjs";
 import { sendText, sendImage } from "./whatsapp/send.mjs";
 import { parseBody, FIELD_ALIASES, pick, authorized } from "./whatsapp/receive.mjs";
 
-// server.mjs — "המוח" של דני: מאחד את כל הצינורות לבוט שעונה לבד.
+// server.mjs — "המוח" של המספר העסקי: מאחד את כל הצינורות לבוט שעונה לבד.
 //
-//   webhook מפיקס → טוען היסטוריית שיחה → מריץ את דני (Claude API + playbook)
-//   → מייצר תמונת קונספט מיובל אם צריך (פרוטוקול [[IMAGE: ...]]) → עונה ללקוח
-//   בוואטסאפ → (handoff) דוחף ליד ל-CRM.
+//   webhook (360dialog) → טוען היסטוריית שיחה → מנתב לסוכן (דני = תכשיטים,
+//   יהודה = לימודים/סדנאות) → מריץ אותו (Claude API + playbook) → מייצר תמונת
+//   קונספט מיובל אם צריך (פרוטוקול [[IMAGE: ...]], דני בלבד) → עונה בוואטסאפ.
+//
+// ניתוב: פנייה חדשה מסווגת אוטומטית לפי תוכן ההודעה; אם לא ברור — שאלת הבהרה
+// אחת. באמצע שיחה סוכן יכול להעביר לעמית עם [[HANDOFF: dani|yehuda]].
 //
 // מצב בדיקה מדורג: בלי ANTHROPIC_API_KEY המוח מחזיר תשובת stub; ב-DANI_DRY_RUN=1
 // (או בלי D360_API_KEY) השליחות והתמונות מודפסות במקום להישלח/להיווצר.
@@ -21,38 +24,81 @@ loadEnv();
 
 const PORT = process.env.WHATSAPP_WEBHOOK_PORT || 3030;
 const MODEL = process.env.DANI_MODEL || "claude-opus-4-8";
+const ROUTER_MODEL = process.env.ROUTER_MODEL || MODEL;
 const DRY = process.env.DANI_DRY_RUN === "1" || !process.env.D360_API_KEY;
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || "dani-verify";
-const CONV_DIR = resolve(PROJECT_ROOT, "דני", "conversations");
+// ב-Railway: CONV_DIR מצביע ל-Volume קבוע (למשל /data/conversations), אחרת
+// כל פריסה מתחילה עם דיסק ריק והשיחות נשכחות.
+const CONV_DIR = process.env.CONV_DIR || resolve(PROJECT_ROOT, "דני", "conversations");
 const OUT_DIR = resolve(PROJECT_ROOT, "yuval", "outputs");
 
-// --- system prompt: ה-playbook של דני מתוך ההגדרה, בלי ה-frontmatter ---
-function buildSystem() {
-  const md = fs.readFileSync(resolve(PROJECT_ROOT, ".claude/agents/dani.md"), "utf8")
+// --- system prompts: ה-playbook של כל סוכן מתוך ההגדרה, בלי ה-frontmatter ---
+function readAgent(name) {
+  return fs.readFileSync(resolve(PROJECT_ROOT, `.claude/agents/${name}.md`), "utf8")
     .replace(/^---[\s\S]*?\n---\s*/, ""); // הסרת frontmatter
-  return (
-    md +
-    "\n\n## הוראות הפעלה אוטומטית (שרת)\n" +
-    "- אתה דני בשיחת וואטסאפ אמיתית עם לקוח. כתוב בעברית, חם ואישי, הודעות קצרות.\n" +
-    "- כשתרצה להראות ללקוח תמונת קונספט, פלוט בשורה נפרדת הנחיה בפורמט:\n" +
-    "  [[IMAGE: <תיאור באנגלית, עשיר, בסגנון צילום מוצר תכשיט>]]\n" +
-    "  השרת ייצר, ימתג וישלח את התמונה אוטומטית. אל תזכיר את ההנחיה ללקוח.\n" +
-    "- אל תמציא מחיר סופי — המחיר נסגר מול יניב."
-  );
 }
-const SYSTEM = buildSystem();
 
-// --- זיכרון שיחה לכל לקוח ---
+// בסיס הידע של יהודה (קובצי .md בלבד, בלי README) — השרת אין לו כלי Read,
+// אז הידע נכנס ישירות ל-system prompt.
+function readKnowledge(dir) {
+  const out = [];
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = resolve(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith(".md") && e.name !== "README.md") {
+        out.push(`### ${p.slice(PROJECT_ROOT.length + 1).replace(/\\/g, "/")}\n\n` + fs.readFileSync(p, "utf8"));
+      }
+    }
+  };
+  try { walk(resolve(PROJECT_ROOT, dir)); } catch (e) { console.warn("knowledge base missing:", e.message); }
+  return out.join("\n\n");
+}
+
+const SHARED_OPS =
+  "\n\n## הוראות הפעלה אוטומטית (שרת)\n" +
+  "- זו שיחת וואטסאפ אמיתית. כתוב בעברית, חם ואישי, הודעות קצרות.\n" +
+  "- המספר העסקי משותף: **דני** מטפל בתכשיטים בעיצוב אישי (הזמנת טבעת/תליון/תכשיט), " +
+  "**יהודה** מטפל בלימודי צורפות וסדנאות. ייתכן שבהיסטוריה יש הודעות של העמית או של " +
+  "המענה הראשוני — המשך מהן באופן טבעי.\n" +
+  "- אם מתברר שהפונה בעצם מחפש את התחום של העמית, כתוב משפט קצר שאתה מעביר אותו, " +
+  "ובשורה נפרדת פלוט [[HANDOFF: dani]] או [[HANDOFF: yehuda]]. השרת יעביר את השיחה. " +
+  "אל תזכיר את ההנחיה ללקוח.\n" +
+  "- אין לך גישה לכלים, קבצים, CRM או יומן מהשרת — אל תבטיח פעולה שאתה לא מבצע בפועל.";
+
+const AGENTS = {
+  dani: {
+    label: "דני",
+    system: readAgent("dani") + SHARED_OPS +
+      "\n- אתה דני.\n" +
+      "- כשתרצה להראות ללקוח תמונת קונספט, פלוט בשורה נפרדת הנחיה בפורמט:\n" +
+      "  [[IMAGE: <תיאור באנגלית, עשיר, בסגנון צילום מוצר תכשיט>]]\n" +
+      "  השרת ייצר, ימתג וישלח את התמונה אוטומטית. אל תזכיר את ההנחיה ללקוח.\n" +
+      "- אל תמציא מחיר סופי — המחיר נסגר מול יניב.",
+  },
+  yehuda: {
+    label: "יהודה",
+    system: readAgent("yehuda") + SHARED_OPS +
+      "\n- אתה יהודה.\n" +
+      "- בסיס הידע שלך מצורף למטה — הסתמך רק עליו. אם פרט חסר, אל תמציא.\n\n" +
+      "## בסיס הידע (יהודה/ידע)\n\n" + readKnowledge("יהודה/ידע"),
+  },
+};
+
+// --- זיכרון שיחה לכל לקוח: { agent, messages } ---
 function convPath(phone) {
   return resolve(CONV_DIR, normalizeNumber(phone) + ".json");
 }
 function loadConv(phone) {
-  try { return JSON.parse(fs.readFileSync(convPath(phone), "utf8")); }
-  catch { return []; }
+  try {
+    const data = JSON.parse(fs.readFileSync(convPath(phone), "utf8"));
+    if (Array.isArray(data)) return { agent: "dani", messages: data }; // פורמט ישן — רק דני
+    return { agent: data.agent || null, messages: data.messages || [] };
+  } catch { return { agent: null, messages: [] }; }
 }
-function saveConv(phone, messages) {
+function saveConv(phone, conv) {
   fs.mkdirSync(CONV_DIR, { recursive: true });
-  fs.writeFileSync(convPath(phone), JSON.stringify(messages, null, 2));
+  fs.writeFileSync(convPath(phone), JSON.stringify(conv, null, 2));
 }
 
 // --- מוח דני: Claude API (raw fetch); stub כשאין מפתח ---
@@ -64,23 +110,15 @@ function stubReply(history) {
   return "היי! 🙏 (מצב בדיקה — עדיין אין ANTHROPIC_API_KEY, אז זו תשובת דמה). קיבלתי: \"" +
     String(last).slice(0, 80) + "\". כשנחבר את המוח של דני, כאן תופיע תשובה אמיתית.";
 }
-async function callDani(history) {
-  const key = process.env.ANTHROPIC_API_KEY;
-  if (!key) return stubReply(history);
+async function callClaude(body) {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
-      "x-api-key": key,
+      "x-api-key": process.env.ANTHROPIC_API_KEY,
       "anthropic-version": "2023-06-01",
       "content-type": "application/json",
     },
-    body: JSON.stringify({
-      model: MODEL,
-      max_tokens: 2000,
-      system: SYSTEM,
-      thinking: { type: "adaptive" },
-      messages: history,
-    }),
+    body: JSON.stringify(body),
   });
   const text = await res.text();
   let data;
@@ -89,8 +127,57 @@ async function callDani(history) {
   if (!res.ok || data.error) {
     throw new Error("Anthropic error: " + JSON.stringify(data.error || data).slice(0, 400));
   }
-  return (data.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim()
-    || "(דני לא החזיר טקסט)";
+  return (data.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+}
+
+async function callAgent(agent, history) {
+  if (!process.env.ANTHROPIC_API_KEY) return stubReply(history);
+  const reply = await callClaude({
+    model: MODEL,
+    max_tokens: 2000,
+    // ה-playbook (ובסיס הידע של יהודה) זהים בכל הודעה — שמירה ב-cache מוזילה כל תור.
+    system: [{ type: "text", text: AGENTS[agent].system, cache_control: { type: "ephemeral" } }],
+    thinking: { type: "adaptive" },
+    messages: history,
+  });
+  return reply || `(${AGENTS[agent].label} לא החזיר טקסט)`;
+}
+
+// --- ניתוב פנייה חדשה: dani / yehuda / null (לא ברור) ---
+const CLARIFY =
+  "היי, שמחים שפנית! 😊 כדי שאחבר אותך לאדם הנכון — מתעניין/ת בתכשיט בעיצוב אישי, " +
+  "או בלימודי צורפות / סדנאות?";
+
+async function routeNewConversation(history) {
+  if (!process.env.ANTHROPIC_API_KEY) return "dani";
+  const userText = history.filter((m) => m.role === "user").map((m) => m.content).join("\n");
+  try {
+    const answer = await callClaude({
+      model: ROUTER_MODEL,
+      max_tokens: 10,
+      system:
+        "אתה מנתב פניות בוואטסאפ של סטודיו לתכשיטים שיש לו גם בית ספר לצורפות. " +
+        "ענה במילה אחת בלבד:\n" +
+        "dani — הפונה רוצה תכשיט (להזמין/לעצב/לקנות טבעת, תליון, טבעת אירוסין, מתנה, תיקון).\n" +
+        "yehuda — הפונה מתעניין בלימודים, קורס, סדנה, שיעור, הרשמה, גיבוש, יום הולדת בסדנה.\n" +
+        "unclear — אי אפשר לדעת (למשל רק 'היי' או 'שלום').",
+      messages: [{ role: "user", content: userText }],
+    });
+    const word = answer.toLowerCase();
+    if (word.includes("yehuda")) return "yehuda";
+    if (word.includes("dani")) return "dani";
+    return null;
+  } catch (e) {
+    console.error("router error:", e.message);
+    return "dani";
+  }
+}
+
+// --- העברה בין סוכנים: [[HANDOFF: dani|yehuda]] ---
+const HANDOFF_RE = /\[\[HANDOFF:\s*(dani|yehuda)\s*\]\]/i;
+function extractHandoff(reply) {
+  const m = reply.match(HANDOFF_RE);
+  return { target: m ? m[1].toLowerCase() : null, text: reply.replace(HANDOFF_RE, "").trim() };
 }
 
 // --- פרוטוקול תמונה: מחלץ [[IMAGE: ...]], מייצר+ממתג+שולח, ומחזיר את הטקסט הנקי ---
@@ -120,25 +207,57 @@ async function handleImages(phone, reply) {
   return cleanText;
 }
 
+// Markdown של Claude → עיצוב וואטסאפ (**מודגש** → *מודגש*), ובלי שורות ריקות כפולות.
+function toWhatsApp(text) {
+  return text.replace(/\*\*(.+?)\*\*/g, "*$1*").replace(/^#{1,6}\s+/gm, "")
+    .replace(/\n{3,}/g, "\n\n").trim();
+}
+
 // --- עיבוד הודעה נכנסת מקצה לקצה ---
 async function processMessage(all) {
   const phone = pick(all, FIELD_ALIASES.phone);
   const message = pick(all, FIELD_ALIASES.message) || pick(all, FIELD_ALIASES.name);
   if (!phone) { console.warn("דילוג: אין מספר טלפון בליד"); return; }
 
-  const history = loadConv(phone);
+  const conv = loadConv(phone);
+  const history = conv.messages;
   history.push({ role: "user", content: String(message || "") });
 
+  if (!conv.agent) {
+    conv.agent = await routeNewConversation(history);
+    if (!conv.agent) {
+      // לא ברור למי — שאלת הבהרה אחת, והניתוב ינסה שוב בהודעה הבאה.
+      history.push({ role: "assistant", content: CLARIFY });
+      saveConv(phone, conv);
+      await sendText(phone, CLARIFY, { dryRun: DRY });
+      console.log(`💬 ${normalizeNumber(phone)} → ניתוב: שאלת הבהרה`);
+      return;
+    }
+    console.log(`🔀 ${normalizeNumber(phone)} נותב ל${AGENTS[conv.agent].label}`);
+  }
+
   let reply;
-  try { reply = await callDani(history); }
-  catch (e) { console.error("brain error:", e.message); reply = "סליחה, יש לי תקלה רגעית 🙏 אחזור אליך עוד רגע."; }
+  try {
+    reply = await callAgent(conv.agent, history);
+    const handoff = extractHandoff(reply);
+    if (handoff.target && handoff.target !== conv.agent) {
+      // הסוכן הנוכחי מעביר: שולחים את משפט המעבר + תשובת העמית כהודעה אחת.
+      console.log(`🔀 ${normalizeNumber(phone)} הועבר מ${AGENTS[conv.agent].label} ל${AGENTS[handoff.target].label}`);
+      conv.agent = handoff.target;
+      const next = extractHandoff(await callAgent(conv.agent, history)).text;
+      reply = [handoff.text, next].filter(Boolean).join("\n\n");
+    } else {
+      reply = handoff.text;
+    }
+  } catch (e) { console.error("brain error:", e.message); reply = "סליחה, יש לי תקלה רגעית 🙏 אחזור אליך עוד רגע."; }
 
   history.push({ role: "assistant", content: reply });
-  saveConv(phone, history);
+  saveConv(phone, conv);
 
-  const textForClient = await handleImages(phone, reply);
+  const textForClient = toWhatsApp(conv.agent === "dani" ? await handleImages(phone, reply)
+    : reply.replace(IMAGE_RE, ""));
   if (textForClient) await sendText(phone, textForClient, { dryRun: DRY });
-  console.log(`💬 ${normalizeNumber(phone)} → דני: ${textForClient.slice(0, 120)}`);
+  console.log(`💬 ${normalizeNumber(phone)} → ${AGENTS[conv.agent].label}: ${textForClient.slice(0, 120)}`);
 }
 
 // --- שרת ה-webhook ---
@@ -183,6 +302,6 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`דני server מאזין על :${PORT}  path /webhook`);
-  console.log(`מוח: ${process.env.ANTHROPIC_API_KEY ? MODEL : "stub (אין ANTHROPIC_API_KEY)"} · שליחה: ${DRY ? "dry-run" : "חי"}`);
+  console.log(`server (דני + יהודה) מאזין על :${PORT}  path /webhook`);
+  console.log(`מוח: ${process.env.ANTHROPIC_API_KEY ? MODEL : "stub (אין ANTHROPIC_API_KEY)"} · שליחה: ${DRY ? "dry-run" : "חי"} · שיחות: ${CONV_DIR}`);
 });
