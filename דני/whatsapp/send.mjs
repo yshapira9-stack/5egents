@@ -61,6 +61,31 @@ export async function sendText(to, body, { dryRun = false } = {}) {
   });
 }
 
+// שליחת תבנית מאושרת (Template) — נדרש כשהנמען לא כתב לעסק ב-24 השעות האחרונות.
+// params: מערך ערכים ל-{{1}}, {{2}}... בגוף התבנית (בלי ירידות שורה — מגבלת Meta).
+export async function sendTemplate(to, name, lang, params = [], { dryRun = false } = {}) {
+  const payload = {
+    messaging_product: "whatsapp",
+    to: normalizeNumber(to),
+    type: "template",
+    template: {
+      name,
+      language: { code: lang },
+      components: [{
+        type: "body",
+        parameters: params.map((p) => ({ type: "text", text: String(p).replace(/\s*\n+\s*/g, " · ").replace(/ {4,}/g, " ") })),
+      }],
+    },
+  };
+  if (dryRun) return printDry("template", to, payload);
+  assertConfigured();
+  return api("messages", {
+    method: "POST",
+    headers: { "D360-API-KEY": config.apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function sendImage(to, fileOrUrl, caption = "", { dryRun = false } = {}) {
   const isUrl = /^https?:\/\//i.test(fileOrUrl);
   if (dryRun) {

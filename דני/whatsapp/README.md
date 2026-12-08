@@ -109,3 +109,28 @@ CONV_DIR=/data/conversations
 ```
 
 בלי זה — כל push לגיט מוחק את הזיכרון של כל השיחות הפעילות.
+
+## Handoff לאנשים (ליד → CRM + התראה)
+
+כשסוכן סיים לאסוף פרטים והפונה רוצה שיחזרו אליו, הוא פולט
+`[[LEAD: {"domain": "jewelry|studies|workshops", "name", "email", "city", "interest", "preferred_time", "summary"}]]`.
+השרת מסיר את ההנחיה מההודעה ללקוח ומפעיל את `דני/handoff.mjs`:
+
+1. שומר את הליד כ-JSON ב-`<CONV_DIR>/../leads/` (על ה-Volume).
+2. דוחף ל-CRM של פיקס (`createLead`) — דני לנכס התכשיטים, יהודה לנכס `_YEHUDA`.
+3. שולח התראה לאחראי התחום:
+
+```
+HANDOFF_JEWELRY_TO=+972509900216,+972515010839   # תכשיטים — יניב + נציג/ה
+HANDOFF_STUDIES_TO=+972512010839                 # לימודים — יועץ הלימודים
+HANDOFF_WORKSHOPS_TO=+972515010839               # סדנאות
+HANDOFF_TEMPLATE=lead_alert                      # תבנית מאושרת (UTILITY, he)
+HANDOFF_TEMPLATE_LANG=he
+```
+
+**למה תבנית:** Meta מאפשרת הודעה חופשית רק למי שכתב לעסק ב-24 השעות האחרונות.
+בלי `HANDOFF_TEMPLATE` נשלח טקסט רגיל — יגיע רק לנמען שכתב למספר לאחרונה.
+התבנית `lead_alert` הוגשה ב-2026-12-08; סטטוס: `GET {D360_BASE_URL}/v1/configs/templates`.
+
+כל ליד מתועד גם ב-`conv.leads` של השיחה (מי קיבל התראה, שגיאות). היומן עדיין לא
+מחובר לשרת — הסוכנים לא מציעים תיאום שעה, רק "יחזרו אליך".

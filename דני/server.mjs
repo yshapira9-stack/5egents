@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { loadEnv, PROJECT_ROOT, normalizeNumber } from "./lib/env.mjs";
 import { sendText, sendImage } from "./whatsapp/send.mjs";
 import { parseBody, FIELD_ALIASES, pick, authorized } from "./whatsapp/receive.mjs";
+import { handleLead } from "./handoff.mjs";
 
 // server.mjs — "המוח" של המספר העסקי: מאחד את כל הצינורות לבוט שעונה לבד.
 //
@@ -30,6 +31,7 @@ const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || "dani-verify";
 // ב-Railway: CONV_DIR מצביע ל-Volume קבוע (למשל /data/conversations), אחרת
 // כל פריסה מתחילה עם דיסק ריק והשיחות נשכחות.
 const CONV_DIR = process.env.CONV_DIR || resolve(PROJECT_ROOT, "דני", "conversations");
+const LEADS_DIR = resolve(CONV_DIR, "..", "leads");
 const OUT_DIR = resolve(PROJECT_ROOT, "yuval", "outputs");
 
 // --- system prompts: ה-playbook של כל סוכן מתוך ההגדרה, בלי ה-frontmatter ---
@@ -64,7 +66,16 @@ const SHARED_OPS =
   "- אם מתברר שהפונה בעצם מחפש את התחום של העמית, כתוב משפט קצר שאתה מעביר אותו, " +
   "ובשורה נפרדת פלוט [[HANDOFF: dani]] או [[HANDOFF: yehuda]]. השרת יעביר את השיחה. " +
   "אל תזכיר את ההנחיה ללקוח.\n" +
-  "- אין לך גישה לכלים, קבצים, CRM או יומן מהשרת — אל תבטיח פעולה שאתה לא מבצע בפועל.";
+  "- אין לך גישה לכלים, קבצים או יומן מהשרת — אל תציע תיאום שעה ביומן ואל תבטיח " +
+  "פעולה שאתה לא מבצע בפועל.\n" +
+  "- **העברה לאדם אמיתי (Handoff):** כשסיימת לאסוף את הפרטים והפונה מעוניין/ת שיחזרו " +
+  "אליו/ה — שאל מתי נוח שיחזרו, ואז פלוט בשורה נפרדת, פעם אחת, הנחיה בפורמט JSON:\n" +
+  "  [[LEAD: {\"domain\": \"jewelry|studies|workshops\", \"name\": \"...\", \"email\": \"...\", " +
+  "\"city\": \"...\", \"interest\": \"...\", \"preferred_time\": \"...\", \"summary\": \"תקציר קצר של " +
+  "כל מה שסוכם\"}]]\n" +
+  "  (שדה שלא ידוע — השאר ריק. הטלפון נלקח אוטומטית מהוואטסאפ.) השרת ידחוף את הליד " +
+  "ל-CRM וישלח התראה לצוות. אחרי ההנחיה אפשר לומר ללקוח בביטחון שהפרטים הועברו " +
+  "ושיחזרו אליו/ה. אל תזכיר את ההנחיה ללקוח.";
 
 const AGENTS = {
   dani: {
@@ -173,6 +184,16 @@ async function routeNewConversation(history) {
   }
 }
 
+// --- ליד מוכן להעברה לאנשים: [[LEAD: {json}]] ---
+const LEAD_RE = /\[\[LEAD:\s*(\{[\s\S]*?\})\s*\]\]/i;
+function extractLead(reply) {
+  const m = reply.match(LEAD_RE);
+  if (!m) return { lead: null, text: reply };
+  let lead = null;
+  try { lead = JSON.parse(m[1]); } catch (e) { console.error("bad LEAD json:", m[1].slice(0, 200)); }
+  return { lead, text: reply.replace(LEAD_RE, "").trim() };
+}
+
 // --- העברה בין סוכנים: [[HANDOFF: dani|yehuda]] ---
 const HANDOFF_RE = /\[\[HANDOFF:\s*(dani|yehuda)\s*\]\]/i;
 function extractHandoff(reply) {
@@ -251,7 +272,16 @@ async function processMessage(all) {
     }
   } catch (e) { console.error("brain error:", e.message); reply = "סליחה, יש לי תקלה רגעית 🙏 אחזור אליך עוד רגע."; }
 
+  // ההיסטוריה שומרת את ההנחיה (כדי שהסוכן יזכור שכבר העביר); ללקוח נשלח טקסט נקי.
   history.push({ role: "assistant", content: reply });
+  const { lead, text: replyWithoutLead } = extractLead(reply);
+  reply = replyWithoutLead;
+  if (lead) {
+    const r = await handleLead({ lead, agent: conv.agent, clientPhone: phone, leadsDir: LEADS_DIR }, { dryRun: DRY });
+    (conv.leads ||= []).push({ at: new Date().toISOString(), domain: r.domain, notified: r.notified, errors: r.errors });
+    console.log(`📋 ליד ${r.domain} מ-${normalizeNumber(phone)} → CRM ${r.crm ? "✓" : "✗"} · התראה ל-${r.notified.length}` +
+      (r.errors.length ? ` · שגיאות: ${r.errors.join(" ; ").slice(0, 400)}` : ""));
+  }
   saveConv(phone, conv);
 
   const textForClient = toWhatsApp(conv.agent === "dani" ? await handleImages(phone, reply)
