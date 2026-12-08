@@ -31,3 +31,7 @@ rani/_upload.*
 *.mov
 *.avi
 *.mkv
+
+# Business working docs — not part of the agent system (repo is public)
+כלים לצורפות/
+קבלה/
