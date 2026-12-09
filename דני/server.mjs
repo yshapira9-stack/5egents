@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { loadEnv, PROJECT_ROOT, normalizeNumber } from "./lib/env.mjs";
 import { sendText, sendImage } from "./whatsapp/send.mjs";
 import { parseBody, FIELD_ALIASES, pick, authorized } from "./whatsapp/receive.mjs";
-import { handleLead, resolveDomain, formatSlot } from "./handoff.mjs";
+import { handleLead, alertTeam, resolveDomain, formatSlot } from "./handoff.mjs";
 import { isConfigured } from "./calendar/config.mjs";
 import { getAvailableSlots } from "./calendar/check-availability.mjs";
 import { bookSlot } from "./calendar/book-meeting.mjs";
@@ -251,9 +251,26 @@ function extractHandoff(reply) {
 
 // --- פרוטוקול תמונה: מחלץ [[IMAGE: ...]], מייצר+ממתג+שולח, ומחזיר את הטקסט הנקי ---
 const IMAGE_RE = /\[\[IMAGE:\s*([^\]]+)\]\]/gi;
+const IMAGE_FAILED_CLIENT =
+  "רק עדכון קטן — ההדמיה מתעכבת אצלי 🙏 הצוות שלנו יקבל עדכון וישלח לך אותה בהמשך.";
+const IMAGE_FAILED_NOTE = "(הערת מערכת: תמונת הקונספט לא נוצרה בגלל תקלה; הלקוח עודכן שהצוות ישלח אותה בהמשך)";
+
+// מריץ סקריפט Node, ובכישלון מחזיר שגיאה עם הודעת ה-stderr שלו (לא את כל שורת הפקודה).
+function runScript(args) {
+  try {
+    execFileSync(process.execPath, args,
+      { cwd: PROJECT_ROOT, stdio: ["ignore", "inherit", "pipe"], env: process.env });
+  } catch (e) {
+    const stderr = String(e.stderr || "").trim();
+    throw new Error(`${args[0]}: ${stderr.slice(-400) || e.message.slice(0, 200)}`);
+  }
+}
+
+// מחזיר { text, failed }: הטקסט הנקי ללקוח (בלי ההנחיות), ומספר התמונות שנכשלו.
 async function handleImages(phone, reply) {
   const prompts = [...reply.matchAll(IMAGE_RE)].map((m) => m[1].trim());
-  const cleanText = reply.replace(IMAGE_RE, "").replace(/\n{3,}/g, "\n\n").trim();
+  let cleanText = reply.replace(IMAGE_RE, "").replace(/\n{3,}/g, "\n\n").trim();
+  const failures = [];
   for (let i = 0; i < prompts.length; i++) {
     const stamp = new Date().toISOString().slice(0, 10);
     const base = `${stamp}-dani-${normalizeNumber(phone)}-${Date.now()}-${i}`;
@@ -264,16 +281,29 @@ async function handleImages(phone, reply) {
       continue;
     }
     try {
-      execFileSync(process.execPath, ["yuval/gen.mjs", raw, prompts[i], "medium"],
-        { cwd: PROJECT_ROOT, stdio: "inherit", env: process.env });
-      execFileSync(process.execPath, ["rani/scripts/process.mjs", raw, branded, "1024", "1024"],
-        { cwd: PROJECT_ROOT, stdio: "inherit", env: process.env });
+      const gen = ["yuval/gen.mjs", raw, prompts[i], "medium"];
+      try { runScript(gen); }
+      catch (e) { console.warn("image gen failed, retrying once:", e.message); runScript(gen); }
+      runScript(["rani/scripts/process.mjs", raw, branded, "1024", "1024"]);
       await sendImage(phone, branded, "", { dryRun: DRY });
     } catch (e) {
       console.error("image pipeline failed:", e.message);
+      failures.push(e.message);
     }
   }
-  return cleanText;
+  if (failures.length) {
+    cleanText = [cleanText, IMAGE_FAILED_CLIENT].filter(Boolean).join("\n\n");
+    try {
+      const r = await alertTeam({
+        domain: "jewelry",
+        clientPhone: phone,
+        problem: `תמונת קונספט לא נוצרה (${failures.length}/${prompts.length}). שגיאה: ${failures[0]}`,
+      }, { dryRun: DRY });
+      console.log(`⚠️ התראת תקלת תמונה → ${r.notified.length} נמענים` +
+        (r.errors.length ? ` · שגיאות: ${r.errors.join(" ; ").slice(0, 300)}` : ""));
+    } catch (e) { console.error("image failure alert failed:", e.message); }
+  }
+  return { text: cleanText, failed: failures.length };
 }
 
 // Markdown של Claude → עיצוב וואטסאפ (**מודגש** → *מודגש*), ובלי שורות ריקות כפולות.
@@ -355,8 +385,18 @@ async function processMessage(all) {
   }
   saveConv(phone, conv);
 
-  const textForClient = toWhatsApp(conv.agent === "dani" ? await handleImages(phone, reply)
-    : reply.replace(IMAGE_RE, ""));
+  let clientText = reply.replace(IMAGE_RE, "");
+  if (conv.agent === "dani") {
+    const images = await handleImages(phone, reply);
+    clientText = images.text;
+    if (images.failed) {
+      // שדני יידע בתור הבא שהתמונה לא נשלחה (ולא יתייחס אליה כאילו הלקוח ראה אותה).
+      const last = history[history.length - 1];
+      if (last?.role === "assistant") last.content += "\n\n" + IMAGE_FAILED_NOTE;
+      saveConv(phone, conv);
+    }
+  }
+  const textForClient = toWhatsApp(clientText);
   if (textForClient) await sendText(phone, textForClient, { dryRun: DRY });
   console.log(`💬 ${normalizeNumber(phone)} → ${AGENTS[conv.agent].label}: ${textForClient.slice(0, 120)}`);
 }

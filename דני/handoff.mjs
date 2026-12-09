@@ -50,6 +50,32 @@ function oneLine(s, max) {
   return t.length > max ? t.slice(0, max - 1) + "…" : t;
 }
 
+// התראה לאנשי הקשר של התחום (תבנית מאושרת אם הוגדרה, אחרת טקסט רגיל).
+// params של התבנית: [תחום, שם/כותרת, טלפון, תקציר] — אותו מבנה כמו בליד.
+async function notifyTeam(domain, { name, phone, summary, text }, { dryRun = false } = {}) {
+  const template = process.env.HANDOFF_TEMPLATE;
+  const lang = process.env.HANDOFF_TEMPLATE_LANG || "he";
+  const notified = [];
+  const errors = [];
+  for (const to of recipients(domain)) {
+    try {
+      if (template) await sendTemplate(to, template, lang, [DOMAINS[domain].label, name, phone, summary], { dryRun });
+      else await sendText(to, text, { dryRun });
+      notified.push(to);
+    } catch (e) { errors.push(`notify ${to}: ` + e.message); }
+  }
+  if (!recipients(domain).length) errors.push(`no recipients: ${DOMAINS[domain].env} is empty`);
+  return { notified, errors };
+}
+
+// התראת תקלה לצוות — למשל תמונת קונספט שלא נוצרה, כדי שמישהו ישלים ידנית.
+export async function alertTeam({ domain, clientPhone, problem }, { dryRun = false } = {}) {
+  const phone = "+" + normalizeNumber(clientPhone);
+  const summary = oneLine(problem, 700);
+  const text = `⚠️ תקלה בבוט — ${DOMAINS[domain].label}\nלקוח/ה: ${phone}\n${summary}\nנא לבדוק ולהשלים ידנית.`;
+  return notifyTeam(domain, { name: "⚠️ תקלה בבוט", phone, summary, text }, { dryRun });
+}
+
 export async function handleLead({ lead, agent, clientPhone, leadsDir }, { dryRun = false } = {}) {
   const domain = resolveDomain(lead.domain, agent);
   const d = DOMAINS[domain];
@@ -87,16 +113,9 @@ export async function handleLead({ lead, agent, clientPhone, leadsDir }, { dryRu
   } catch (e) { result.errors.push("crm: " + e.message); }
 
   // 3. התראה לאנשי הקשר
-  const template = process.env.HANDOFF_TEMPLATE;
-  const lang = process.env.HANDOFF_TEMPLATE_LANG || "he";
   const text = `🔔 ליד חדש — ${d.label}\nשם: ${name}\nטלפון: ${phone}\nתקציר: ${summary}\nנא לחזור ללקוח/ה בהקדם.`;
-  for (const to of recipients(domain)) {
-    try {
-      if (template) await sendTemplate(to, template, lang, [d.label, name, phone, summary], { dryRun });
-      else await sendText(to, text, { dryRun });
-      result.notified.push(to);
-    } catch (e) { result.errors.push(`notify ${to}: ` + e.message); }
-  }
-  if (!recipients(domain).length) result.errors.push(`no recipients: ${d.env} is empty`);
+  const n = await notifyTeam(domain, { name, phone, summary, text }, { dryRun });
+  result.notified.push(...n.notified);
+  result.errors.push(...n.errors);
   return result;
 }
