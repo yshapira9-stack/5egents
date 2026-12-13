@@ -1,4 +1,5 @@
 import http from "node:http";
+import { createHmac } from "node:crypto";
 import { config } from "./config.mjs"; // טוען .env ביבוא
 
 // receive.mjs — מקלט webhook לוואטסאפ. תומך בשני פורמטים:
@@ -15,7 +16,13 @@ import { config } from "./config.mjs"; // טוען .env ביבוא
 // תשובה) — הקובץ הזה עצמו מריץ שרת רק כשמפעילים אותו ישירות (standalone).
 
 const PORT = process.env.WHATSAPP_WEBHOOK_PORT || 3030;
-const SECRET = process.env.FIXDIGITAL_WEBHOOK_SECRET || "";
+// הסוד: משתנה מפורש אם הוגדר; אחרת נגזר ממפתח 360dialog (שכבר קיים בשרת), כך
+// שאין צורך להעתיק סוד ידנית. אותו חישוב בדיוק מוגדר כ-header ב-360dialog
+// (`node "דני/whatsapp/set-webhook-secret.mjs"`).
+export function derivedSecret(apiKey = process.env.D360_API_KEY || "") {
+  return apiKey ? createHmac("sha256", apiKey).update("webhook-secret-v1").digest("hex").slice(0, 48) : "";
+}
+const SECRET = process.env.FIXDIGITAL_WEBHOOK_SECRET || derivedSecret();
 // שם ה-header שפיקס ישלח עם ה-secret (אתה מגדיר אותו בממשק פיקס). ברירת מחדל:
 const SECRET_HEADER = (process.env.FIXDIGITAL_WEBHOOK_HEADER || "x-webhook-secret").toLowerCase();
 const VERIFY_TOKEN = config.verifyToken; // לאימות ה-GET handshake של Meta/360dialog
