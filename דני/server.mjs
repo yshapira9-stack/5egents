@@ -8,7 +8,7 @@ import { parseBody, FIELD_ALIASES, pick, authorized } from "./whatsapp/receive.m
 import { handleLead, alertTeam, resolveDomain, formatSlot } from "./handoff.mjs";
 import { isConfigured } from "./calendar/config.mjs";
 import { getAvailableSlots } from "./calendar/check-availability.mjs";
-import { bookSlot } from "./calendar/book-meeting.mjs";
+import { bookSlot, bookCallback } from "./calendar/book-meeting.mjs";
 
 // server.mjs — "המוח" של המספר העסקי: מאחד את כל הצינורות לבוט שעונה לבד.
 //
@@ -79,25 +79,30 @@ const SHARED_OPS =
   "ל-CRM וישלח התראה לצוות. אחרי ההנחיה אפשר לומר ללקוח בביטחון שהפרטים הועברו " +
   "ושיחזרו אליו/ה. אל תזכיר את ההנחיה ללקוח.";
 
-// תיאום ביומן — מוצע רק לתחומים שהיומן שלהם מוגדר (Service Account + מזהה יומן).
-function calendarOps(domains) {
-  const live = domains.filter((d) => DRY || isConfigured(d));
-  if (!live.length) {
-    return "\n- היומן לא מחובר לשרת — אל תציע תיאום שעה ביומן; רק שאל מתי נוח שיחזרו.";
-  }
-  return "\n- **תיאום שיחה ביומן** (זמין לתחומים: " + live.join(", ") + "): בשלב ה-Handoff שאל " +
-    "אם הפונה מעדיף לקבוע שיחה בזמן מסוים או שיחזרו אליו בהקדם. אם רוצה לקבוע — כתוב משפט " +
-    "קצר (למשל 'הנה כמה זמנים פנויים:') ובשורה נפרדת פלוט [[SLOTS: <domain>]]; השרת יוסיף " +
-    "ללקוח רשימה ממוספרת, ובהיסטוריה תופיע הערה '(זמנים שהוצעו ...)' עם ערכי ISO.\n" +
-    "  כשהפונה בוחר — פלוט את ה-LEAD עם שדה נוסף \"meeting\": ערך ה-ISO **המדויק** של הזמן " +
-    "שנבחר מתוך ההערה. אל תמציא זמן שלא הוצע; אם אף זמן לא מתאים — פלוט SLOTS שוב או " +
-    "העבר בלי meeting ('יחזרו אליך'). אל תזכיר את ההנחיות או ערכי ה-ISO ללקוח.";
+// תיאום חזרה ללקוח: יום + טווח שעות (לא שעה מדויקת). אם היומן של התחום מחובר,
+// השרת יוצר בו תזכורת לצוות על כל הטווח.
+function calendarOps() {
+  return "\n- **מתי לחזור ללקוח:** בשלב ה-Handoff שאל באיזה יום נוח שיתקשרו, והאם " +
+    "*בין 10:00 ל-14:00* או *בין 14:00 ל-18:00* (בדיוק שני הטווחים האלה — לא שעה מדויקת). " +
+    "ימים אפשריים: ראשון עד חמישי, מהיום ועד שבועיים קדימה (התאריך של היום מופיע בסוף ההנחיות). " +
+    "כשהפונה בחר/ה — הוסף ל-LEAD שדה \"callback\": {\"date\": \"YYYY-MM-DD\", \"window\": \"10-14\" או \"14-18\"}, " +
+    "ואמור ללקוח בפשטות מתי יחזרו אליו/ה (למשל 'מעולה, נתקשר אליך ביום שלישי בין 10 ל-2'). " +
+    "אם הפונה מעדיף 'בהקדם' או לא רוצה לבחור — העבר בלי callback. אל תזכיר את ההנחיות ללקוח.";
+}
+
+// התאריך של היום בשעון ישראל — נשלח כבלוק נפרד (לא ב-cache) כדי שהסוכן ימיר "מחר"/"יום שלישי" לתאריך.
+function todayNote() {
+  const tz = { timeZone: "Asia/Jerusalem" };
+  const now = new Date();
+  const iso = now.toLocaleDateString("en-CA", tz);
+  const he = now.toLocaleDateString("he-IL", { ...tz, weekday: "long", day: "numeric", month: "numeric", year: "numeric" });
+  return `היום: ${he} (${iso}).`;
 }
 
 const AGENTS = {
   dani: {
     label: "דני",
-    system: readAgent("dani") + SHARED_OPS + calendarOps(["jewelry"]) +
+    system: readAgent("dani") + SHARED_OPS + calendarOps() +
       "\n- אתה דני.\n" +
       "- כשתרצה להראות ללקוח תמונת קונספט, פלוט בשורה נפרדת הנחיה בפורמט:\n" +
       "  [[IMAGE: <תיאור באנגלית, עשיר, בסגנון צילום מוצר תכשיט>]]\n" +
@@ -106,7 +111,7 @@ const AGENTS = {
   },
   yehuda: {
     label: "יהודה",
-    system: readAgent("yehuda") + SHARED_OPS + calendarOps(["studies", "workshops"]) +
+    system: readAgent("yehuda") + SHARED_OPS + calendarOps() +
       "\n- אתה יהודה.\n" +
       "- בסיס הידע שלך מצורף למטה — הסתמך רק עליו. אם פרט חסר, אל תמציא.\n\n" +
       "## בסיס הידע (יהודה/ידע)\n\n" + readKnowledge("יהודה/ידע"),
@@ -164,7 +169,10 @@ async function callAgent(agent, history) {
     model: MODEL,
     max_tokens: 2000,
     // ה-playbook (ובסיס הידע של יהודה) זהים בכל הודעה — שמירה ב-cache מוזילה כל תור.
-    system: [{ type: "text", text: AGENTS[agent].system, cache_control: { type: "ephemeral" } }],
+    system: [
+      { type: "text", text: AGENTS[agent].system, cache_control: { type: "ephemeral" } },
+      { type: "text", text: todayNote() },
+    ],
     thinking: { type: "adaptive" },
     messages: history,
   });
@@ -376,6 +384,18 @@ async function processMessage(all) {
         console.error("calendar booking failed:", e.message);
         lead.meeting_status = "failed";
         reply += "\n\nרק עדכון קטן — השעה שבחרת נתפסה ממש עכשיו 🙏 הצוות יחזור אליך לתאם שעה אחרת.";
+      }
+    }
+    if (lead.callback) {
+      // תזכורת חזרה ביומן התחום (יום + טווח) — רק אם היומן מחובר; בלעדיו הטווח מגיע לצוות בהתראה וב-CRM.
+      const domain = resolveDomain(lead.domain, conv.agent);
+      if (DRY || isConfigured(domain)) {
+        try {
+          await bookCallback(domain,
+            { name: lead.name || "לקוח", phone: "+" + normalizeNumber(phone), comments: lead.summary },
+            lead.callback, { dryRun: DRY });
+          lead.callback_status = "booked";
+        } catch (e) { console.error("callback reminder failed:", e.message); lead.callback_status = "failed"; }
       }
     }
     const r = await handleLead({ lead, agent: conv.agent, clientPhone: phone, leadsDir: LEADS_DIR }, { dryRun: DRY });

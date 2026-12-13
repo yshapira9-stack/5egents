@@ -59,6 +59,57 @@ export async function bookSlot(domain, { name, phone, comments }, slotIso, { dry
   return { summary, description, start: start.toISOString(), end: end.toISOString(), dryRun };
 }
 
+// --- חזרה ללקוח בטווח שעות (במקום שעה מדויקת) ---
+// הלקוח בוחר יום + טווח ("10-14" או "14-18"); נוצרת ביומן תזכורת לצוות על כל הטווח,
+// מסומנת "פנוי" (transparent) כדי שלא תחסום שום דבר אחר ביומן.
+export const CALLBACK_WINDOWS = {
+  "10-14": { from: 10, to: 14, label: "בין 10:00 ל-14:00" },
+  "14-18": { from: 14, to: 18, label: "בין 14:00 ל-18:00" },
+};
+
+// שעה עגולה בשעון ישראל (כולל מעבר שעון קיץ/חורף) → Date.
+export function israelTime(dateStr, hour) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  let t = Date.UTC(y, m - 1, d, hour - 2);
+  for (let i = 0; i < 2; i++) {
+    const h = Number(new Date(t).toLocaleString("en-US", { timeZone: "Asia/Jerusalem", hour: "numeric", hourCycle: "h23" }));
+    t += (hour - h) * 3600 * 1000;
+  }
+  return new Date(t);
+}
+
+export function parseCallback(cb) {
+  const date = String(cb?.date || "").trim();
+  const win = CALLBACK_WINDOWS[String(cb?.window || "").replace(/\s|:00/g, "")];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !win) return null;
+  const start = israelTime(date, win.from);
+  if (isNaN(start)) return null;
+  return { date, window: win, start, end: israelTime(date, win.to) };
+}
+
+export async function bookCallback(domain, { name, phone, comments }, cb, { dryRun = false } = {}) {
+  const label = DOMAIN_LABEL[domain];
+  if (!label) throw new Error(`unknown calendar domain: "${domain}"`);
+  const parsed = parseCallback(cb);
+  if (!parsed) throw new Error(`callback לא תקין: ${JSON.stringify(cb)}`);
+  const config = getConfig(domain);
+  const summary = `📞 לחזור ל${name} (${label}, ${parsed.window.label})`;
+  const description = [`טלפון: ${phone || "—"}`, comments].filter(Boolean).join("\n\n");
+  const event = {
+    summary, description, transparency: "transparent",
+    start: { dateTime: parsed.start.toISOString() }, end: { dateTime: parsed.end.toISOString() },
+  };
+  if (dryRun) {
+    console.log(`DRY-RUN (${domain}) — הייתה נוצרת תזכורת:`);
+    console.log(JSON.stringify({ calendarId: config.calendarId || "<not-set>", ...event }, null, 2));
+  } else {
+    assertConfigured(config);
+    const accessToken = await getAccessToken(config.serviceAccountKeyFile);
+    await createEvent(config.calendarId, event, { accessToken });
+  }
+  return { ...event, dryRun };
+}
+
 export async function bookMeeting(domain, leadFilePath, slotIso, { dryRun = false } = {}) {
   const lead = parseLeadFile(leadFilePath);
   const params = leadToCrmParams(lead);

@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { normalizeNumber } from "./lib/env.mjs";
 import { sendText, sendTemplate } from "./whatsapp/send.mjs";
 import { createLead } from "./crm/client.mjs";
+import { parseCallback } from "./calendar/book-meeting.mjs";
 
 // handoff.mjs — העברת ליד מהבוט לאנשים אמיתיים (מופעל ע"י server.mjs כשסוכן
 // פולט [[LEAD: {...}]]):
@@ -38,6 +39,13 @@ export function formatSlot(iso) {
   const date = d.toLocaleDateString("he-IL", { ...tz, day: "numeric", month: "numeric" });
   const time = d.toLocaleTimeString("he-IL", { ...tz, hour: "2-digit", minute: "2-digit", hour12: false });
   return `${weekday}, ${date} בשעה ${time}`;
+}
+
+// "יום שלישי, 15.12" — שעון ישראל.
+export function formatDay(date) {
+  const tz = { timeZone: "Asia/Jerusalem" };
+  return new Date(date).toLocaleDateString("he-IL", { ...tz, weekday: "long" }) + ", " +
+    new Date(date).toLocaleDateString("he-IL", { ...tz, day: "numeric", month: "numeric" });
 }
 
 export function recipients(domain) {
@@ -84,8 +92,13 @@ export async function handleLead({ lead, agent, clientPhone, leadsDir }, { dryRu
   const meeting = !lead.meeting ? null
     : lead.meeting_status === "booked" ? `📅 שיחה נקבעה ביומן: ${formatSlot(lead.meeting)}`
     : `⚠️ ביקש שיחה ב-${formatSlot(lead.meeting)} אבל השעה נתפסה — לתאם ידנית`;
+  const cb = parseCallback(lead.callback);
+  const callback = !cb ? null
+    : `📞 לחזור ב${formatDay(cb.start)} ${cb.window.label}` +
+      (lead.callback_status === "booked" ? " (נכנס ליומן)" : "");
   const summary = oneLine([
     meeting,
+    callback,
     lead.summary,
     lead.interest && `עניין: ${lead.interest}`,
     lead.city && `עיר: ${lead.city}`,
