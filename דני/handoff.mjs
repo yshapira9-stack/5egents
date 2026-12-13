@@ -23,7 +23,8 @@ import { parseCallback } from "./calendar/book-meeting.mjs";
 export const DOMAINS = {
   jewelry: { label: "תכשיטים", agent: "dani", env: "HANDOFF_JEWELRY_TO" },
   studies: { label: "לימודים", agent: "yehuda", env: "HANDOFF_STUDIES_TO" },
-  workshops: { label: "סדנאות", agent: "yehuda", env: "HANDOFF_WORKSHOPS_TO" },
+  // סדנאות: יהודה מנהל את השיחה, אבל הליד נכנס לנכס/תהליך "תכשיטים" בפיקס (החלטת המשתמש 2026-12-13).
+  workshops: { label: "סדנאות", agent: "yehuda", crmAgent: "dani", env: "HANDOFF_WORKSHOPS_TO" },
 };
 
 // תחום הליד/היומן: מה שהסוכן ציין, אחרת ברירת מחדל לפי הסוכן.
@@ -122,7 +123,7 @@ export async function handleLead({ lead, agent, clientPhone, leadsDir }, { dryRu
       phone,
       email: lead.email || "",
       comments: `[${d.label}] ${summary}`,
-    }, { dryRun, agent: d.agent });
+    }, { dryRun, agent: d.crmAgent || d.agent });
   } catch (e) { result.errors.push("crm: " + e.message); }
 
   // 3. התראה לאנשי הקשר
