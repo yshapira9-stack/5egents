@@ -97,15 +97,18 @@ export async function handleLead({ lead, agent, clientPhone, leadsDir }, { dryRu
   const callback = !cb ? null
     : `📞 לחזור ב${formatDay(cb.start)} ${cb.window.label}` +
       (lead.callback_status === "booked" ? " (נכנס ליומן)" : "");
+  const images = Array.isArray(lead.images) && lead.images.length
+    ? `🖼️ תמונות העיצוב: ${lead.images.join(" ")}` : null;
   const summary = oneLine([
     meeting,
     callback,
+    images,
     lead.summary,
     lead.interest && `עניין: ${lead.interest}`,
     lead.city && `עיר: ${lead.city}`,
     lead.email && `מייל: ${lead.email}`,
     lead.preferred_time && `נוח לחזור: ${lead.preferred_time}`,
-  ].filter(Boolean).join(" | "), 700);
+  ].filter(Boolean).join(" | "), 900); // מקום גם לקישורי תמונות (גוף תבנית וואטסאפ מוגבל ל-1024 תווים)
   const result = { domain, file: null, crm: null, notified: [], errors: [] };
 
   // 1. קובץ ליד

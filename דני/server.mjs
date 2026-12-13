@@ -2,6 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { loadEnv, PROJECT_ROOT, normalizeNumber } from "./lib/env.mjs";
 import { sendText, sendImage } from "./whatsapp/send.mjs";
 import { parseBody, FIELD_ALIASES, pick, authorized } from "./whatsapp/receive.mjs";
@@ -35,6 +36,20 @@ const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || "dani-verify";
 const CONV_DIR = process.env.CONV_DIR || resolve(PROJECT_ROOT, "דני", "conversations");
 const LEADS_DIR = resolve(CONV_DIR, "..", "leads");
 const OUT_DIR = resolve(PROJECT_ROOT, "yuval", "outputs");
+// תמונות שנשלחו ללקוחות — נשמרות ליד השיחות (על ה-Volume ב-Railway) ומוגשות בקישור פרטי
+// (שם אקראי של 32 תווים) כדי שהצוות יראה אותן מתוך הליד בפיקס ומההתראה.
+const IMG_DIR = resolve(CONV_DIR, "..", "images");
+const PUBLIC_BASE = (process.env.PUBLIC_BASE_URL ||
+  (process.env.RAILWAY_PUBLIC_DOMAIN ? "https://" + process.env.RAILWAY_PUBLIC_DOMAIN : `http://localhost:${PORT}`))
+  .replace(/\/$/, "");
+const IMG_NAME_RE = /^[a-f0-9]{32}\.png$/;
+
+function publishImage(file) {
+  fs.mkdirSync(IMG_DIR, { recursive: true });
+  const name = randomBytes(16).toString("hex") + ".png";
+  fs.copyFileSync(file, resolve(IMG_DIR, name));
+  return `${PUBLIC_BASE}/img/${name}`;
+}
 
 // --- system prompts: ה-playbook של כל סוכן מתוך ההגדרה, בלי ה-frontmatter ---
 function readAgent(name) {
@@ -277,7 +292,7 @@ function runScript(args) {
 }
 
 // מחזיר { text, failed }: הטקסט הנקי ללקוח (בלי ההנחיות), ומספר התמונות שנכשלו.
-async function handleImages(phone, reply) {
+async function handleImages(phone, reply, conv) {
   const prompts = [...reply.matchAll(IMAGE_RE)].map((m) => m[1].trim());
   let cleanText = reply.replace(IMAGE_RE, "").replace(/\n{3,}/g, "\n\n").trim();
   const failures = [];
@@ -296,6 +311,9 @@ async function handleImages(phone, reply) {
       catch (e) { console.warn("image gen failed, retrying once:", e.message); runScript(gen); }
       runScript(["rani/scripts/process.mjs", raw, branded, "1024", "1024"]);
       await sendImage(phone, branded, "", { dryRun: DRY });
+      try {
+        (conv.images ||= []).push({ at: new Date().toISOString(), url: publishImage(branded), prompt: prompts[i] });
+      } catch (e) { console.error("image publish failed:", e.message); }
     } catch (e) {
       console.error("image pipeline failed:", e.message);
       failures.push(e.message);
@@ -391,6 +409,8 @@ async function processMessage(all) {
     // תאריך מעקב: מה שסוכם עם הלקוח, ואם לא סוכם/לא תקין — החלון הקרוב. תחילת החלון = מועד המעקב.
     if (!parseCallback(lead.callback)) lead.callback = suggestedCallback();
     lead.follow_up = parseCallback(lead.callback).start.toISOString();
+    // קישורים לתמונות העיצוב שנשלחו ללקוח בשיחה (עד 3 האחרונות) — לליד בפיקס ולהתראה.
+    if (conv.images?.length) lead.images = conv.images.slice(-3).map((i) => i.url);
     const r = await handleLead({ lead, agent: conv.agent, clientPhone: phone, leadsDir: LEADS_DIR }, { dryRun: DRY });
     (conv.leads ||= []).push({ at: new Date().toISOString(), domain: r.domain, notified: r.notified, errors: r.errors });
     console.log(`📋 ליד ${r.domain} מ-${normalizeNumber(phone)} → CRM ${r.crm ? "✓" : "✗"} · התראה ל-${r.notified.length}` +
@@ -400,8 +420,9 @@ async function processMessage(all) {
 
   let clientText = reply.replace(IMAGE_RE, "");
   if (conv.agent === "dani") {
-    const images = await handleImages(phone, reply);
+    const images = await handleImages(phone, reply, conv);
     clientText = images.text;
+    saveConv(phone, conv); // שומר את קישורי התמונות (conv.images)
     if (images.failed) {
       // שדני יידע בתור הבא שהתמונה לא נשלחה (ולא יתייחס אליה כאילו הלקוח ראה אותה).
       const last = history[history.length - 1];
@@ -417,6 +438,17 @@ async function processMessage(all) {
 // --- שרת ה-webhook ---
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
+
+  // תמונות עיצוב לצוות: /img/<32 hex>.png בלבד (בלי ניווט בתיקיות).
+  const img = url.pathname.match(/^\/img\/([^/]+)$/);
+  if (img && req.method === "GET") {
+    const file = IMG_NAME_RE.test(img[1]) ? resolve(IMG_DIR, img[1]) : null;
+    if (!file || !fs.existsSync(file)) { res.writeHead(404); res.end("not found"); return; }
+    res.writeHead(200, { "content-type": "image/png", "cache-control": "private, max-age=86400" });
+    fs.createReadStream(file).pipe(res);
+    return;
+  }
+
   if (url.pathname !== "/webhook") { res.writeHead(404); res.end("not found"); return; }
 
   if (req.method === "GET") {
