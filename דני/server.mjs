@@ -341,10 +341,28 @@ function toWhatsApp(text) {
 }
 
 // --- עיבוד הודעה נכנסת מקצה לקצה ---
-async function processMessage(all) {
+// הודעות מאותו לקוח מעובדות אחת-אחת: ייצור תמונה לוקח דקה+, ואם הלקוח כותב
+// בינתיים, עיבוד מקביל טוען את השיחה מהדיסק לפני שהקודם שמר — ודורס אותה
+// (כך אבדו קישורי התמונות מהליד). התור לכל טלפון מונע את זה.
+const queues = new Map();
+function processMessage(all) {
   const phone = pick(all, FIELD_ALIASES.phone);
+  if (!phone) {
+    // אירועי סטטוס של 360dialog (נמסר/נקרא) — אין בהם הודעה; לא לרשום כל אחד.
+    if (pick(all, FIELD_ALIASES.message)) console.warn("דילוג: הודעה בלי מספר טלפון");
+    return Promise.resolve();
+  }
+  const key = normalizeNumber(phone);
+  const run = (queues.get(key) || Promise.resolve())
+    .then(() => processMessageNow(all, phone))
+    .catch((e) => console.error("processMessage:", e.message));
+  queues.set(key, run);
+  run.finally(() => { if (queues.get(key) === run) queues.delete(key); });
+  return run;
+}
+
+async function processMessageNow(all, phone) {
   const message = pick(all, FIELD_ALIASES.message) || pick(all, FIELD_ALIASES.name);
-  if (!phone) { console.warn("דילוג: אין מספר טלפון בליד"); return; }
 
   const conv = loadConv(phone);
   const history = conv.messages;
