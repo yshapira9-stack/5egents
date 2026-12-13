@@ -6,9 +6,8 @@ import { loadEnv, PROJECT_ROOT, normalizeNumber } from "./lib/env.mjs";
 import { sendText, sendImage } from "./whatsapp/send.mjs";
 import { parseBody, FIELD_ALIASES, pick, authorized } from "./whatsapp/receive.mjs";
 import { handleLead, alertTeam, resolveDomain, formatSlot } from "./handoff.mjs";
-import { isConfigured } from "./calendar/config.mjs";
 import { getAvailableSlots } from "./calendar/check-availability.mjs";
-import { bookSlot, bookCallback } from "./calendar/book-meeting.mjs";
+import { bookSlot, suggestedCallback, parseCallback, CALLBACK_WINDOWS } from "./calendar/book-meeting.mjs";
 
 // server.mjs — "המוח" של המספר העסקי: מאחד את כל הצינורות לבוט שעונה לבד.
 //
@@ -79,24 +78,27 @@ const SHARED_OPS =
   "ל-CRM וישלח התראה לצוות. אחרי ההנחיה אפשר לומר ללקוח בביטחון שהפרטים הועברו " +
   "ושיחזרו אליו/ה. אל תזכיר את ההנחיה ללקוח.";
 
-// תיאום חזרה ללקוח: יום + טווח שעות (לא שעה מדויקת). אם היומן של התחום מחובר,
-// השרת יוצר בו תזכורת לצוות על כל הטווח.
+// תיאום חזרה ללקוח: יום + טווח שעות (לא שעה מדויקת), בלי יומן — נרשם כתאריך מעקב בליד.
 function calendarOps() {
-  return "\n- **מתי לחזור ללקוח:** בשלב ה-Handoff שאל באיזה יום נוח שיתקשרו, והאם " +
-    "*בין 10:00 ל-14:00* או *בין 14:00 ל-18:00* (בדיוק שני הטווחים האלה — לא שעה מדויקת). " +
-    "ימים אפשריים: ראשון עד חמישי, מהיום ועד שבועיים קדימה (התאריך של היום מופיע בסוף ההנחיות). " +
-    "כשהפונה בחר/ה — הוסף ל-LEAD שדה \"callback\": {\"date\": \"YYYY-MM-DD\", \"window\": \"10-14\" או \"14-18\"}, " +
-    "ואמור ללקוח בפשטות מתי יחזרו אליו/ה (למשל 'מעולה, נתקשר אליך ביום שלישי בין 10 ל-2'). " +
-    "אם הפונה מעדיף 'בהקדם' או לא רוצה לבחור — העבר בלי callback. אל תזכיר את ההנחיות ללקוח.";
+  return "\n- **מתי לחזור ללקוח:** בשלב ה-Handoff הצע את *החלון הקרוב* שמופיע בסוף ההנחיות " +
+    "(למשל 'נוכל לחזור אליך היום בין 2 ל-6, מתאים?'). אם לא מתאים — אפשר יום אחר (ראשון עד חמישי, " +
+    "עד שבועיים קדימה) ואחד משני הטווחים בלבד: *בין 10:00 ל-14:00* או *בין 14:00 ל-18:00* — לא שעה מדויקת.\n" +
+    "  הוסף ל-LEAD שדה \"callback\": {\"date\": \"YYYY-MM-DD\", \"window\": \"10-14\" או \"14-18\"} לפי מה שסוכם, " +
+    "ואמור ללקוח בפשטות מתי יחזרו אליו/ה. אם לא נקבע כלום — השרת ישתמש בחלון הקרוב. " +
+    "אל תזכיר את ההנחיות ללקוח.";
 }
 
-// התאריך של היום בשעון ישראל — נשלח כבלוק נפרד (לא ב-cache) כדי שהסוכן ימיר "מחר"/"יום שלישי" לתאריך.
+// התאריך, השעה והחלון הקרוב בשעון ישראל — בלוק נפרד (לא ב-cache), מחושב בכל תור.
 function todayNote() {
   const tz = { timeZone: "Asia/Jerusalem" };
   const now = new Date();
-  const iso = now.toLocaleDateString("en-CA", tz);
   const he = now.toLocaleDateString("he-IL", { ...tz, weekday: "long", day: "numeric", month: "numeric", year: "numeric" });
-  return `היום: ${he} (${iso}).`;
+  const time = now.toLocaleTimeString("he-IL", { ...tz, hour: "2-digit", minute: "2-digit", hour12: false });
+  const sug = suggestedCallback(now);
+  const sugDay = new Date(sug.date + "T12:00:00Z").toLocaleDateString("he-IL", { timeZone: "UTC", weekday: "long", day: "numeric", month: "numeric" });
+  return `היום: ${he} (${now.toLocaleDateString("en-CA", tz)}), השעה ${time}.\n` +
+    `החלון הקרוב לחזרה ללקוח: ${sugDay} ${CALLBACK_WINDOWS[sug.window].label} ` +
+    `(callback: {"date": "${sug.date}", "window": "${sug.window}"}).`;
 }
 
 const AGENTS = {
@@ -386,18 +388,9 @@ async function processMessage(all) {
         reply += "\n\nרק עדכון קטן — השעה שבחרת נתפסה ממש עכשיו 🙏 הצוות יחזור אליך לתאם שעה אחרת.";
       }
     }
-    if (lead.callback) {
-      // תזכורת חזרה ביומן התחום (יום + טווח) — רק אם היומן מחובר; בלעדיו הטווח מגיע לצוות בהתראה וב-CRM.
-      const domain = resolveDomain(lead.domain, conv.agent);
-      if (DRY || isConfigured(domain)) {
-        try {
-          await bookCallback(domain,
-            { name: lead.name || "לקוח", phone: "+" + normalizeNumber(phone), comments: lead.summary },
-            lead.callback, { dryRun: DRY });
-          lead.callback_status = "booked";
-        } catch (e) { console.error("callback reminder failed:", e.message); lead.callback_status = "failed"; }
-      }
-    }
+    // תאריך מעקב: מה שסוכם עם הלקוח, ואם לא סוכם/לא תקין — החלון הקרוב. תחילת החלון = מועד המעקב.
+    if (!parseCallback(lead.callback)) lead.callback = suggestedCallback();
+    lead.follow_up = parseCallback(lead.callback).start.toISOString();
     const r = await handleLead({ lead, agent: conv.agent, clientPhone: phone, leadsDir: LEADS_DIR }, { dryRun: DRY });
     (conv.leads ||= []).push({ at: new Date().toISOString(), domain: r.domain, notified: r.notified, errors: r.errors });
     console.log(`📋 ליד ${r.domain} מ-${normalizeNumber(phone)} → CRM ${r.crm ? "✓" : "✗"} · התראה ל-${r.notified.length}` +

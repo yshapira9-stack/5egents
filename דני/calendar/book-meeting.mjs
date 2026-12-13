@@ -78,6 +78,21 @@ export function israelTime(dateStr, hour) {
   return new Date(t);
 }
 
+// החלון הקרוב להצעה, לפי שעת השיחה (שעון ישראל), בימי ראשון–חמישי:
+//   לפני 14:00 ביום עבודה → היום 14:00–18:00
+//   אחרת (אחה"צ/ערב/סופ"ש) → יום העבודה הבא 10:00–14:00
+export function suggestedCallback(now = new Date()) {
+  const tz = "Asia/Jerusalem";
+  const ymd = (d) => d.toLocaleDateString("en-CA", { timeZone: tz });
+  const weekday = (d) => new Date(ymd(d) + "T12:00:00Z").getUTCDay(); // 0=ראשון … 6=שבת
+  const hour = Number(now.toLocaleString("en-US", { timeZone: tz, hour: "numeric", hourCycle: "h23" }));
+  const isWorkday = (d) => weekday(d) <= 4;
+  if (isWorkday(now) && hour < 14) return { date: ymd(now), window: "14-18" };
+  let d = new Date(now.getTime() + 864e5);
+  while (!isWorkday(d)) d = new Date(d.getTime() + 864e5);
+  return { date: ymd(d), window: "10-14" };
+}
+
 export function parseCallback(cb) {
   const date = String(cb?.date || "").trim();
   const win = CALLBACK_WINDOWS[String(cb?.window || "").replace(/\s|:00/g, "")];
