@@ -105,6 +105,7 @@ export async function handleLead({ lead, agent, clientPhone, leadsDir }, { dryRu
     images,
     lead.summary,
     lead.interest && `עניין: ${lead.interest}`,
+    lead.source && `הגיע/ה דרך: ${lead.source}`,
     lead.city && `עיר: ${lead.city}`,
     lead.email && `מייל: ${lead.email}`,
     lead.preferred_time && `נוח לחזור: ${lead.preferred_time}`,
