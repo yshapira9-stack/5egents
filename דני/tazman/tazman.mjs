@@ -147,6 +147,17 @@ export async function myLessons(clientId, days = 30, now = new Date()) {
     });
 }
 
+/** הכרטיסיות/המינויים הפעילים של התלמיד: כמה מפגשים נשארו ועד מתי. */
+export async function myBalance(clientId) {
+  const j = await api("GET", `/clients/${clientId}/active-payments`);
+  return (j?.data || []).map((p) => ({
+    title: (p.title || "").trim(),
+    lessons_total: p.num_meetings ?? undefined,
+    lessons_left: p.num_meetings_remain ?? undefined,
+    valid_until: p.end_date ? p.end_date.split("-").reverse().join(".") : undefined,
+  }));
+}
+
 /** שיעורים עם מקום פנוי שאפשר להירשם אליהם, בטווח תאריכים; course = חלק משם הקורס (לא חובה). */
 export async function freeLessons({ date_from, date_to, course } = {}, now = new Date()) {
   const from = /^\d{4}-\d{2}-\d{2}$/.test(date_from || "") ? date_from : ymd(now);
@@ -212,6 +223,11 @@ export const STUDENT_TOOLS = [
     input_schema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
+    name: "my_balance",
+    description: "הכרטיסיות/המינויים הפעילים של התלמיד: כמה מפגשים נשארו לו מתוך כמה, ועד מתי בתוקף. רשימה ריקה = אין לו כרטיסייה/מינוי פעיל.",
+    input_schema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
     name: "free_lessons",
     description: "שיעורים שיש בהם מקום פנוי ושאפשר להירשם אליהם (לשיעור השלמה), בטווח תאריכים. אפשר לסנן לפי חלק משם הקורס, למשל 'קצב אישי' או 'תרגול עצמי'.",
     input_schema: {
@@ -251,6 +267,7 @@ export async function runStudentTool(name, input, student, { dryRun = false } = 
   try {
     switch (name) {
       case "my_lessons": return { lessons: await myLessons(student.id) };
+      case "my_balance": return { payments: await myBalance(student.id) };
       case "free_lessons": return { lessons: await freeLessons(input || {}) };
       case "cancel_lesson": return await cancelLesson(student.id, input?.meeting_id, { dryRun });
       case "book_lesson": return await bookLesson(student.id, input?.meeting_id, { dryRun });
@@ -267,7 +284,9 @@ export function studentNote(student) {
   return "## תלמיד/ה קיים/ת — מזוהה בתזמן לפי מספר הוואטסאפ\n" +
     `שם: ${[student.first_name, student.last_name].filter(Boolean).join(" ")}` +
     (student.family ? " (על המספר הזה רשומים כמה בני משפחה — אם מדברים על שיעור של מישהו אחר, ודא מול מי מדובר)" : "") + "\n" +
-    "פנה אליו/ה בשם הפרטי. יש לך כלים לתזמן: my_lessons, free_lessons, cancel_lesson, book_lesson.\n" +
+    "פנה אליו/ה בשם הפרטי. יש לך כלים לתזמן: my_lessons, my_balance, free_lessons, cancel_lesson, book_lesson.\n" +
+    "- כשהתלמיד שואל כמה שיעורים נשארו לו / עד מתי הכרטיסייה — השתמש ב-my_balance. אם נשארו מעט מפגשים או שהתוקף קרוב, ציין זאת בעדינות. " +
+    "אם אין כרטיסייה פעילה — אמור שלא מופיעה כרטיסייה פעילה והצע שהמשרד יחזור אליו לחידוש (Handoff רגיל).\n" +
     "- כשהתלמיד שואל על השיעורים שלו / רוצה לבטל / לקבוע השלמה / לבדוק מקום — השתמש בכלים, אל תנחש.\n" +
     "- **לפני ביטול או רישום** כתוב לתלמיד את השיעור המדויק (קורס, יום, תאריך, שעה) ושאל 'לאשר?'. " +
     "הפעל cancel_lesson / book_lesson רק אחרי 'כן' מפורש בהודעה הבאה שלו.\n" +
