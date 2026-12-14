@@ -90,6 +90,52 @@ function readKnowledge(dir) {
   return out.join("\n\n");
 }
 
+// --- מאגר תמונות אמיתיות מסדנאות (יהודה): תיקייה לכל סוג סדנה תחת GALLERY_DIR ---
+// שמות הקבצים מתחילים בקטגוריה: vibe-* (אווירה), product-* (תוצרים), people-* (משתתפים).
+const GALLERY_DIR = resolve(PROJECT_ROOT, "יהודה", "ידע", "סדנאות", "תמונות");
+const PHOTOS_PER_REQUEST = 4;
+const PHOTO_PLAN = ["vibe", "product", "product", "people"]; // הסדר שבו נשלחות התמונות
+
+function listGalleries() {
+  try {
+    return fs.readdirSync(GALLERY_DIR, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+      .filter((name) => galleryFiles(name).length);
+  } catch { return []; }
+}
+function galleryFiles(name) {
+  try {
+    return fs.readdirSync(resolve(GALLERY_DIR, name)).filter((f) => /\.(jpe?g|png)$/i.test(f)).sort();
+  } catch { return []; }
+}
+
+// בוחר תמונות לפי PHOTO_PLAN, ומעדיף כאלה שהמתעניין עוד לא ראה (sent = שמות שכבר נשלחו).
+function pickPhotos(name, sent = []) {
+  const all = galleryFiles(name);
+  const fresh = all.filter((f) => !sent.includes(`${name}/${f}`));
+  const pool = fresh.length >= PHOTOS_PER_REQUEST ? fresh : all; // נגמרו חדשות — מתחילים סבב חדש
+  const picked = [];
+  const take = (pred) => {
+    const options = pool.filter((f) => pred(f) && !picked.includes(f));
+    if (options.length) picked.push(options[Math.floor(Math.random() * options.length)]);
+  };
+  for (const cat of PHOTO_PLAN) take((f) => f.startsWith(cat + "-"));
+  while (picked.length < Math.min(PHOTOS_PER_REQUEST, pool.length)) take(() => true);
+  return picked;
+}
+
+function galleryOps() {
+  const names = listGalleries();
+  if (!names.length) return "";
+  return "- כשמתעניין רוצה לראות מה עושים/מכינים בסדנה (\"אפשר לראות?\", \"מה יוצא בסוף?\", \"יש תמונות?\"), " +
+    "או כשתמונות יעזרו לו להחליט — פלוט בשורה נפרדת [[PHOTOS: <שם-גלריה>]]. השרת ישלח " +
+    `${PHOTOS_PER_REQUEST} תמונות אמיתיות מסדנאות קודמות (אווירה, תוצרים, משתתפים) בדיוק במקום ההנחיה: ` +
+    "הטקסט שלפניה נשלח לפני התמונות, והטקסט שאחריה — אחריהן. " +
+    "בקשה נוספת שולחת תמונות אחרות. אל תזכיר את ההנחיה ללקוח, ואל תבטיח תמונות של סדנה שאין לה גלריה.\n" +
+    "  גלריות זמינות: " + names.map((n) => `${n} (${galleryFiles(n).length} תמונות)`).join(", ") + ".";
+}
+
 const SHARED_OPS =
   "\n\n## הוראות הפעלה אוטומטית (שרת)\n" +
   "- זו שיחת וואטסאפ אמיתית. כתוב בעברית, חם ואישי, הודעות קצרות.\n" +
@@ -146,7 +192,8 @@ const AGENTS = {
     label: "יהודה",
     system: readAgent("yehuda") + SHARED_OPS + calendarOps() +
       "\n- אתה יהודה.\n" +
-      "- בסיס הידע שלך מצורף למטה — הסתמך רק עליו. אם פרט חסר, אל תמציא.\n\n" +
+      "- בסיס הידע שלך מצורף למטה — הסתמך רק עליו. אם פרט חסר, אל תמציא.\n" +
+      galleryOps() + "\n\n" +
       "## בסיס הידע (יהודה/ידע)\n\n" + readKnowledge("יהודה/ידע"),
   },
 };
@@ -159,7 +206,7 @@ function loadConv(phone) {
   try {
     const data = JSON.parse(fs.readFileSync(convPath(phone), "utf8"));
     if (Array.isArray(data)) return { agent: "dani", messages: data }; // פורמט ישן — רק דני
-    // שומרים את כל השדות (images, leads ...) — לא רק את ההיסטוריה; אחרת הם נמחקים בכל הודעה.
+    // שומרים את כל השדות (images, photosSent, leads) — לא רק את ההיסטוריה.
     return { ...data, agent: data.agent || null, messages: data.messages || [] };
   } catch { return { agent: null, messages: [] }; }
 }
@@ -394,6 +441,37 @@ async function handleImages(phone, reply, conv) {
   return { text: cleanText, failed: failures.length };
 }
 
+// --- פרוטוקול גלריה: [[PHOTOS: <שם-גלריה>]] → שולח תמונות אמיתיות מהמאגר, מחזיר טקסט נקי ---
+const PHOTOS_RE = /\[\[PHOTOS:\s*([^\]]+?)\s*\]\]/i;
+const PHOTOS_RE_ALL = new RegExp(PHOTOS_RE.source, "gi");
+const PHOTOS_FAILED_NOTE = "(הערת מערכת: תמונות הסדנה לא נשלחו בגלל תקלה — אל תתייחס אליהן כאילו נראו)";
+
+async function handlePhotos(phone, text, conv) {
+  const requested = [...new Set([...text.matchAll(PHOTOS_RE_ALL)].map((m) => m[1].trim()))];
+  const clean = text.replace(PHOTOS_RE_ALL, "").replace(/\n{3,}/g, "\n\n").trim();
+  const known = listGalleries();
+  let sentCount = 0;
+  for (const want of requested) {
+    // סובלני לניסוח: "1.5" / "סדנה-1.5-שעות" / "סדנה 1.5 שעות" → התיקייה המתאימה.
+    const norm = (s) => s.replace(/[\s_-]+/g, "");
+    const name = known.find((n) => n === want) || known.find((n) => norm(n).includes(norm(want)));
+    if (!name) { console.warn(`🖼️ גלריה לא קיימת: "${want}" (קיימות: ${known.join(", ")})`); continue; }
+    for (const f of pickPhotos(name, conv.photosSent || [])) {
+      try {
+        await sendImage(phone, resolve(GALLERY_DIR, name, f), "", { dryRun: DRY });
+        (conv.photosSent ||= []).push(`${name}/${f}`);
+        sentCount++;
+      } catch (e) { console.error(`gallery send failed (${name}/${f}):`, e.message); }
+    }
+  }
+  if (!sentCount) {
+    const last = conv.messages[conv.messages.length - 1];
+    if (last?.role === "assistant") last.content += "\n\n" + PHOTOS_FAILED_NOTE;
+  }
+  console.log(`🖼️ ${normalizeNumber(phone)} ← ${sentCount} תמונות סדנה (${requested.join(", ")})`);
+  return clean;
+}
+
 // Markdown של Claude → עיצוב וואטסאפ (**מודגש** → *מודגש*), ובלי שורות ריקות כפולות.
 function toWhatsApp(text) {
   return text.replace(/\*\*(.+?)\*\*/g, "*$1*").replace(/^#{1,6}\s+/gm, "")
@@ -502,6 +580,14 @@ async function processMessageNow(all, phone) {
   saveConv(phone, conv);
 
   let clientText = reply.replace(IMAGE_RE, "");
+  const photosAt = clientText.search(PHOTOS_RE);
+  if (photosAt >= 0) {
+    // טקסט שלפני ההנחיה → נשלח קודם; אחריו התמונות; ושאר הטקסט נשלח בסוף (למטה).
+    const before = toWhatsApp(clientText.slice(0, photosAt).replace(IMAGE_RE, ""));
+    if (before) await sendText(phone, before, { dryRun: DRY });
+    clientText = await handlePhotos(phone, clientText.slice(photosAt), conv);
+    saveConv(phone, conv); // שומר אילו תמונות כבר נשלחו (conv.photosSent)
+  }
   if (conv.agent === "dani") {
     const images = await handleImages(phone, reply, conv);
     clientText = images.text;
