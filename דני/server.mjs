@@ -7,6 +7,7 @@ import { loadEnv, PROJECT_ROOT, normalizeNumber } from "./lib/env.mjs";
 import { sendText, sendImage } from "./whatsapp/send.mjs";
 import { parseBody, FIELD_ALIASES, pick, authorized } from "./whatsapp/receive.mjs";
 import { handleLead, alertTeam, resolveDomain, formatSlot } from "./handoff.mjs";
+import { createLead } from "./crm/client.mjs";
 import { getAvailableSlots } from "./calendar/check-availability.mjs";
 import { bookSlot, suggestedCallback, parseCallback, CALLBACK_WINDOWS } from "./calendar/book-meeting.mjs";
 import { studentModeFor, findStudent, checkConnection, STUDENT_TOOLS, runStudentTool, studentNote } from "./tazman/tazman.mjs";
@@ -606,6 +607,41 @@ async function processMessageNow(all, phone) {
   console.log(`💬 ${normalizeNumber(phone)} → ${AGENTS[conv.agent].label}: ${textForClient.slice(0, 120)}`);
 }
 
+// --- טופס עמוד הנחיתה (קורס מסטר) → ליד ב-fixdigital ---
+// העמוד סטטי (GitHub Pages), ולכן שולח לכאן ולא ישירות לפיקס: מזהי החשבון בפיקס
+// הם גם האימות שלו, ואסור שיופיעו בדף ציבורי.
+const LANDING_ORIGINS = new Set(["https://yshapira9-stack.github.io"]);
+const LANDING_PAGES = { master: { label: "קורס מסטר — עמוד נחיתה", url: "https://yshapira9-stack.github.io/master-course/" } };
+const landingHits = new Map(); // ip → [timestamps], הגבלת קצב פשוטה נגד ספאם
+function landingRateOk(ip) {
+  const now = Date.now(), hour = 3600_000;
+  const hits = (landingHits.get(ip) || []).filter((t) => now - t < hour);
+  hits.push(now); landingHits.set(ip, hits);
+  return hits.length <= 5;
+}
+const clip = (s, n) => String(s ?? "").replace(/[\u0000-\u001f]+/g, " ").trim().slice(0, n);
+async function handleLandingLead(req, res, body) {
+  let d;
+  try { d = JSON.parse(body); } catch { res.writeHead(400); res.end("bad json"); return; }
+  if (d.website) { res.writeHead(200); res.end("ok"); return; } // מלכודת לבוטים: שדה נסתר שאדם לא ממלא
+  const page = LANDING_PAGES[d.page] || LANDING_PAGES.master;
+  const name = clip(d.name, 60);
+  const digits = normalizeNumber(clip(d.phone, 30));
+  if (!name || !/^\d{9,13}$/.test(digits)) { res.writeHead(400); res.end("missing name or phone"); return; }
+  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+  if (!landingRateOk(ip)) { res.writeHead(429); res.end("too many"); return; }
+  res.writeHead(200); res.end("ok");
+  const comments = [`[${page.label}]`, d.experience && `ניסיון: ${clip(d.experience, 60)}`, d.message && `שאלה: ${clip(d.message, 500)}`]
+    .filter(Boolean).join(" | ");
+  try {
+    await createLead({ name, phone: "+" + digits, comments, FORMURL: page.url, URLREFER: "landing-" + (d.page || "master") },
+      { dryRun: DRY, agent: "yehuda" });
+    console.log(`📝 טופס ${page.label} מ-${digits} → CRM ✓`);
+  } catch (e) {
+    console.error(`📝 טופס ${page.label} מ-${digits} → CRM ✗ ${e.message}`);
+  }
+}
+
 // --- שרת ה-webhook ---
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
@@ -617,6 +653,22 @@ const server = http.createServer((req, res) => {
     if (!file || !fs.existsSync(file)) { res.writeHead(404); res.end("not found"); return; }
     res.writeHead(200, { "content-type": "image/png", "cache-control": "private, max-age=86400" });
     fs.createReadStream(file).pipe(res);
+    return;
+  }
+
+  if (url.pathname === "/landing-lead") {
+    const origin = req.headers.origin || "";
+    if (LANDING_ORIGINS.has(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    }
+    if (req.method === "OPTIONS") { res.writeHead(204); res.end(); return; }
+    if (req.method !== "POST") { res.writeHead(405); res.end("method not allowed"); return; }
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 8192) req.destroy(); });
+    req.on("end", () => handleLandingLead(req, res, body).catch((e) => console.error("landing:", e.message)));
     return;
   }
 
