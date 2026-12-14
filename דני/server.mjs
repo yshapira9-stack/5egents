@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { loadEnv, PROJECT_ROOT, normalizeNumber } from "./lib/env.mjs";
 import { sendText, sendImage } from "./whatsapp/send.mjs";
 import { parseBody, FIELD_ALIASES, pick, authorized } from "./whatsapp/receive.mjs";
@@ -42,13 +42,28 @@ const IMG_DIR = resolve(CONV_DIR, "..", "images");
 const PUBLIC_BASE = (process.env.PUBLIC_BASE_URL ||
   (process.env.RAILWAY_PUBLIC_DOMAIN ? "https://" + process.env.RAILWAY_PUBLIC_DOMAIN : `http://localhost:${PORT}`))
   .replace(/\/$/, "");
-const IMG_NAME_RE = /^[a-f0-9]{32}\.png$/;
+const IMG_NAME_RE = /^[a-f0-9]{32}(?:[a-f0-9]{8})?\.png$/;
 
-function publishImage(file) {
+// שם הקובץ = 8 תווים קבועים ללקוח (hash) + 32 אקראיים. כך אפשר למצוא את התמונות
+// של לקוח גם מהדיסק, בלי לסמוך רק על השדה images בקובץ השיחה.
+function phoneTag(phone) {
+  return createHash("sha256").update("img:" + normalizeNumber(phone)).digest("hex").slice(0, 8);
+}
+function publishImage(file, phone) {
   fs.mkdirSync(IMG_DIR, { recursive: true });
-  const name = randomBytes(16).toString("hex") + ".png";
+  const name = phoneTag(phone) + randomBytes(16).toString("hex") + ".png";
   fs.copyFileSync(file, resolve(IMG_DIR, name));
   return `${PUBLIC_BASE}/img/${name}`;
+}
+// קישורים לתמונות האחרונות של הלקוח: מהשיחה, ואם אין — מהתיקייה עצמה.
+function recentImageLinks(phone, conv, n = 3) {
+  if (conv.images?.length) return conv.images.slice(-n).map((i) => i.url);
+  try {
+    const tag = phoneTag(phone);
+    return fs.readdirSync(IMG_DIR).filter((f) => f.startsWith(tag) && IMG_NAME_RE.test(f))
+      .map((f) => ({ f, t: fs.statSync(resolve(IMG_DIR, f)).mtimeMs }))
+      .sort((a, b) => a.t - b.t).slice(-n).map(({ f }) => `${PUBLIC_BASE}/img/${f}`);
+  } catch { return []; }
 }
 
 // --- system prompts: ה-playbook של כל סוכן מתוך ההגדרה, בלי ה-frontmatter ---
@@ -312,7 +327,8 @@ async function handleImages(phone, reply, conv) {
       runScript(["rani/scripts/process.mjs", raw, branded, "1024", "1024"]);
       await sendImage(phone, branded, "", { dryRun: DRY });
       try {
-        (conv.images ||= []).push({ at: new Date().toISOString(), url: publishImage(branded), prompt: prompts[i] });
+        (conv.images ||= []).push({ at: new Date().toISOString(), url: publishImage(branded, phone), prompt: prompts[i] });
+        console.log(`🖼️ ${normalizeNumber(phone)} קישור תמונה נשמר (סה"כ ${conv.images.length})`);
       } catch (e) { console.error("image publish failed:", e.message); }
     } catch (e) {
       console.error("image pipeline failed:", e.message);
@@ -428,10 +444,11 @@ async function processMessageNow(all, phone) {
     if (!parseCallback(lead.callback)) lead.callback = suggestedCallback();
     lead.follow_up = parseCallback(lead.callback).start.toISOString();
     // קישורים לתמונות העיצוב שנשלחו ללקוח בשיחה (עד 3 האחרונות) — לליד בפיקס ולהתראה.
-    if (conv.images?.length) lead.images = conv.images.slice(-3).map((i) => i.url);
+    const links = recentImageLinks(phone, conv);
+    if (links.length) lead.images = links;
     const r = await handleLead({ lead, agent: conv.agent, clientPhone: phone, leadsDir: LEADS_DIR }, { dryRun: DRY });
     (conv.leads ||= []).push({ at: new Date().toISOString(), domain: r.domain, notified: r.notified, errors: r.errors });
-    console.log(`📋 ליד ${r.domain} מ-${normalizeNumber(phone)} → CRM ${r.crm ? "✓" : "✗"} · התראה ל-${r.notified.length}` +
+    console.log(`📋 ליד ${r.domain} מ-${normalizeNumber(phone)} → CRM ${r.crm ? "✓" : "✗"} · התראה ל-${r.notified.length} · תמונות ${links.length} (בשיחה ${conv.images?.length || 0})` +
       (r.errors.length ? ` · שגיאות: ${r.errors.join(" ; ").slice(0, 400)}` : ""));
   }
   saveConv(phone, conv);
