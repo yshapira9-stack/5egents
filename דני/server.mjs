@@ -158,7 +158,8 @@ function loadConv(phone) {
   try {
     const data = JSON.parse(fs.readFileSync(convPath(phone), "utf8"));
     if (Array.isArray(data)) return { agent: "dani", messages: data }; // פורמט ישן — רק דני
-    return { agent: data.agent || null, messages: data.messages || [] };
+    // שומרים את כל השדות (images, leads ...) — לא רק את ההיסטוריה; אחרת הם נמחקים בכל הודעה.
+    return { ...data, agent: data.agent || null, messages: data.messages || [] };
   } catch { return { agent: null, messages: [] }; }
 }
 function saveConv(phone, conv) {
