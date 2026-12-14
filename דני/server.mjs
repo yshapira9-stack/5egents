@@ -9,6 +9,7 @@ import { parseBody, FIELD_ALIASES, pick, authorized } from "./whatsapp/receive.m
 import { handleLead, alertTeam, resolveDomain, formatSlot } from "./handoff.mjs";
 import { getAvailableSlots } from "./calendar/check-availability.mjs";
 import { bookSlot, suggestedCallback, parseCallback, CALLBACK_WINDOWS } from "./calendar/book-meeting.mjs";
+import { studentModeFor, findStudent, checkConnection, STUDENT_TOOLS, runStudentTool, studentNote } from "./tazman/tazman.mjs";
 
 // server.mjs — "המוח" של המספר העסקי: מאחד את כל הצינורות לבוט שעונה לבד.
 //
@@ -176,7 +177,7 @@ function stubReply(history) {
   return "היי! 🙏 (מצב בדיקה — עדיין אין ANTHROPIC_API_KEY, אז זו תשובת דמה). קיבלתי: \"" +
     String(last).slice(0, 80) + "\". כשנחבר את המוח של דני, כאן תופיע תשובה אמיתית.";
 }
-async function callClaude(body) {
+async function callClaudeRaw(body) {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -193,23 +194,65 @@ async function callClaude(body) {
   if (!res.ok || data.error) {
     throw new Error("Anthropic error: " + JSON.stringify(data.error || data).slice(0, 400));
   }
-  return (data.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+  return data;
+}
+const textOf = (data) => (data.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+async function callClaude(body) { return textOf(await callClaudeRaw(body)); }
+
+// ctx.student — תלמיד מזוהה בתזמן: יהודה מקבל כלים (שיעורים / מקום פנוי / ביטול / השלמה).
+// ctx.notes — לכאן נרשמות פעולות שבוצעו בתזמן, כדי שייכנסו להיסטוריה (הסוכן יזכור אותן).
+async function callAgent(agent, history, ctx = {}) {
+  if (!process.env.ANTHROPIC_API_KEY) return stubReply(history);
+  const student = agent === "yehuda" && ctx.student?.id ? ctx.student : null;
+  // ה-playbook (ובסיס הידע של יהודה) זהים בכל הודעה — שמירה ב-cache מוזילה כל תור.
+  const system = [
+    { type: "text", text: AGENTS[agent].system, cache_control: { type: "ephemeral" } },
+    { type: "text", text: todayNote() },
+  ];
+  if (student) system.push({ type: "text", text: studentNote(student) });
+  const messages = [...history];
+  let reply = "";
+  for (let round = 0; round < 6; round++) {
+    const data = await callClaudeRaw({
+      model: MODEL, max_tokens: 2000, system, thinking: { type: "adaptive" }, messages,
+      ...(student ? { tools: STUDENT_TOOLS } : {}),
+    });
+    const uses = (data.content || []).filter((b) => b.type === "tool_use");
+    if (data.stop_reason !== "tool_use" || !uses.length) { reply = textOf(data); break; }
+    messages.push({ role: "assistant", content: data.content });
+    const results = [];
+    for (const u of uses) {
+      const out = await runStudentTool(u.name, u.input, student, { dryRun: DRY });
+      results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out) });
+      if (u.name === "cancel_lesson" || u.name === "book_lesson") {
+        const what = u.name === "cancel_lesson" ? "ביטול שיעור" : "רישום לשיעור";
+        const l = out.lesson ? ` — ${out.lesson.course} ${out.lesson.when}` : "";
+        ctx.notes?.push(`(מערכת: ${what}${l}: ${out.ok ? "בוצע בתזמן" : "לא בוצע — " + out.message})`);
+        console.log(`🎓 ${normalizeNumber(ctx.phone || "")} ${what}${l} → ${out.ok ? "✓" : "✗ " + out.message}`);
+      } else {
+        console.log(`🎓 ${normalizeNumber(ctx.phone || "")} ${u.name} → ${out.lessons ? out.lessons.length + " שיעורים" : out.message || "?"}`);
+      }
+    }
+    messages.push({ role: "user", content: results });
+  }
+  return reply || `(${AGENTS[agent].label} לא החזיר טקסט)`;
 }
 
-async function callAgent(agent, history) {
-  if (!process.env.ANTHROPIC_API_KEY) return stubReply(history);
-  const reply = await callClaude({
-    model: MODEL,
-    max_tokens: 2000,
-    // ה-playbook (ובסיס הידע של יהודה) זהים בכל הודעה — שמירה ב-cache מוזילה כל תור.
-    system: [
-      { type: "text", text: AGENTS[agent].system, cache_control: { type: "ephemeral" } },
-      { type: "text", text: todayNote() },
-    ],
-    thinking: { type: "adaptive" },
-    messages: history,
-  });
-  return reply || `(${AGENTS[agent].label} לא החזיר טקסט)`;
+// --- זיהוי תלמיד קיים בתזמן לפי מספר הוואטסאפ (נשמר בשיחה ל-6 שעות) ---
+const STUDENT_TTL_MS = 6 * 3600 * 1000;
+async function identifyStudent(phone, conv) {
+  if (!studentModeFor(phone)) return null;
+  const c = conv.student;
+  if (c && Date.now() - Date.parse(c.at) < STUDENT_TTL_MS) return c.id ? c : null;
+  try {
+    const s = await findStudent(phone);
+    conv.student = { ...(s || { id: null }), at: new Date().toISOString() };
+    console.log(`🎓 ${normalizeNumber(phone)} ${s ? "זוהה כתלמיד/ה בתזמן" : "לא נמצא בתזמן (פונה חדש/ה)"}`);
+    return s ? conv.student : null;
+  } catch (e) {
+    console.error("tazman lookup:", e.message);
+    return c?.id ? c : null;
+  }
 }
 
 // --- ניתוב פנייה חדשה: dani / yehuda / null (לא ברור) ---
@@ -385,8 +428,12 @@ async function processMessageNow(all, phone) {
   const history = conv.messages;
   history.push({ role: "user", content: String(message || "") });
 
+  const student = await identifyStudent(phone, conv);
+  const ctx = { student, phone, notes: [] };
+
   if (!conv.agent) {
     conv.agent = await routeNewConversation(history);
+    if (!conv.agent && student) conv.agent = "yehuda"; // תלמיד קיים שכתב רק 'היי' — ליהודה
     if (!conv.agent) {
       // לא ברור למי — שאלת הבהרה אחת, והניתוב ינסה שוב בהודעה הבאה.
       history.push({ role: "assistant", content: CLARIFY });
@@ -400,13 +447,13 @@ async function processMessageNow(all, phone) {
 
   let reply;
   try {
-    reply = await callAgent(conv.agent, history);
+    reply = await callAgent(conv.agent, history, ctx);
     const handoff = extractHandoff(reply);
     if (handoff.target && handoff.target !== conv.agent) {
       // הסוכן הנוכחי מעביר: שולחים את משפט המעבר + תשובת העמית כהודעה אחת.
       console.log(`🔀 ${normalizeNumber(phone)} הועבר מ${AGENTS[conv.agent].label} ל${AGENTS[handoff.target].label}`);
       conv.agent = handoff.target;
-      const next = extractHandoff(await callAgent(conv.agent, history)).text;
+      const next = extractHandoff(await callAgent(conv.agent, history, ctx)).text;
       reply = [handoff.text, next].filter(Boolean).join("\n\n");
     } else {
       reply = handoff.text;
@@ -424,7 +471,7 @@ async function processMessageNow(all, phone) {
   }
 
   // ההיסטוריה שומרת את ההנחיות (כדי שהסוכן יזכור מה כבר עשה); ללקוח נשלח טקסט נקי.
-  history.push({ role: "assistant", content: slotsNote ? reply + "\n\n" + slotsNote : reply });
+  history.push({ role: "assistant", content: [reply, slotsNote, ...ctx.notes].filter(Boolean).join("\n\n") });
   const { lead, text: replyWithoutLead } = extractLead(reply);
   reply = replyWithoutLead;
   if (lead) {
@@ -526,4 +573,5 @@ const server = http.createServer((req, res) => {
 server.listen(PORT, () => {
   console.log(`server (דני + יהודה) מאזין על :${PORT}  path /webhook`);
   console.log(`מוח: ${process.env.ANTHROPIC_API_KEY ? MODEL : "stub (אין ANTHROPIC_API_KEY)"} · שליחה: ${DRY ? "dry-run" : "חי"} · שיחות: ${CONV_DIR}`);
+  checkConnection().then((m) => console.log(m));
 });
