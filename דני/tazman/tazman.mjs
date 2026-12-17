@@ -35,7 +35,7 @@ export function localPhone(phone) {
   return d;
 }
 
-export async function api(method, path, body) {
+async function api(method, path, body) {
   const res = await fetch(BASE + path, {
     method,
     headers: {

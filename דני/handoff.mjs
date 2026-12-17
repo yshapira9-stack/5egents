@@ -61,7 +61,7 @@ function oneLine(s, max) {
 
 // התראה לאנשי הקשר של התחום (תבנית מאושרת אם הוגדרה, אחרת טקסט רגיל).
 // params של התבנית: [תחום, שם/כותרת, טלפון, תקציר] — אותו מבנה כמו בליד.
-export async function notifyTeam(domain, { name, phone, summary, text }, { dryRun = false } = {}) {
+async function notifyTeam(domain, { name, phone, summary, text }, { dryRun = false } = {}) {
   const template = process.env.HANDOFF_TEMPLATE;
   const lang = process.env.HANDOFF_TEMPLATE_LANG || "he";
   const notified = [];
