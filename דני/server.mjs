@@ -6,11 +6,14 @@ import { randomBytes, createHash } from "node:crypto";
 import { loadEnv, PROJECT_ROOT, normalizeNumber } from "./lib/env.mjs";
 import { sendText, sendImage } from "./whatsapp/send.mjs";
 import { parseBody, FIELD_ALIASES, pick, authorized } from "./whatsapp/receive.mjs";
-import { handleLead, alertTeam, resolveDomain, formatSlot } from "./handoff.mjs";
+import { handleLead, alertTeam, notifyTeam, resolveDomain, formatSlot } from "./handoff.mjs";
 import { createLead } from "./crm/client.mjs";
 import { getAvailableSlots } from "./calendar/check-availability.mjs";
 import { bookSlot, suggestedCallback, parseCallback, CALLBACK_WINDOWS } from "./calendar/book-meeting.mjs";
 import { studentModeFor, findStudent, checkConnection, STUDENT_TOOLS, runStudentTool, studentNote } from "./tazman/tazman.mjs";
+import { initWorkshops, workshopPaymentsEnabled, webhookSecret, WORKSHOP_TOOLS, workshopNote, createDepositLink,
+  handlePaymentNotification, workshopTick, MESSAGES as WORKSHOP_MESSAGES } from "./tazman/workshops.mjs";
+import { sendTemplate } from "./whatsapp/send.mjs";
 
 // server.mjs — "המוח" של המספר העסקי: מאחד את כל הצינורות לבוט שעונה לבד.
 //
@@ -45,6 +48,7 @@ const PUBLIC_BASE = (process.env.PUBLIC_BASE_URL ||
   (process.env.RAILWAY_PUBLIC_DOMAIN ? "https://" + process.env.RAILWAY_PUBLIC_DOMAIN : `http://localhost:${PORT}`))
   .replace(/\/$/, "");
 const IMG_NAME_RE = /^[a-f0-9]{32}(?:[a-f0-9]{8})?\.png$/;
+initWorkshops(resolve(CONV_DIR, "..")); // workshops.json — הרשמות לסדנאות עם מקדמה
 
 // שם הקובץ = 8 תווים קבועים ללקוח (hash) + 32 אקראיים. כך אפשר למצוא את התמונות
 // של לקוח גם מהדיסק, בלי לסמוך רק על השדה images בקובץ השיחה.
@@ -263,18 +267,30 @@ async function callAgent(agent, history, ctx = {}) {
     { type: "text", text: todayNote() },
   ];
   if (student) system.push({ type: "text", text: studentNote(student) });
+  const workshops = agent === "yehuda" && workshopPaymentsEnabled();
+  if (workshops) system.push({ type: "text", text: workshopNote() });
+  const tools = [...(student ? STUDENT_TOOLS : []), ...(workshops ? WORKSHOP_TOOLS : [])];
   const messages = [...history];
   let reply = "";
   for (let round = 0; round < 6; round++) {
     const data = await callClaudeRaw({
       model: MODEL, max_tokens: 2000, system, thinking: { type: "adaptive" }, messages,
-      ...(student ? { tools: STUDENT_TOOLS } : {}),
+      ...(tools.length ? { tools } : {}),
     });
     const uses = (data.content || []).filter((b) => b.type === "tool_use");
     if (data.stop_reason !== "tool_use" || !uses.length) { reply = textOf(data); break; }
     messages.push({ role: "assistant", content: data.content });
     const results = [];
     for (const u of uses) {
+      if (u.name === "workshop_deposit_link") {
+        const out = workshops ? await createDepositLink(ctx.phone, u.input, { publicBase: PUBLIC_BASE, dryRun: DRY })
+          : { ok: false, message: "כלי לא זמין" };
+        results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out) });
+        ctx.notes?.push(`(מערכת: קישור מקדמה לסדנה — ${out.ok ? `נשלח, ${out.deposit} ₪ מתוך ${out.total} ₪` : "לא נוצר — " + out.message})`);
+        console.log(`🧵 ${normalizeNumber(ctx.phone || "")} קישור מקדמה → ${out.ok ? `✓ ${out.deposit} ₪${out.reused ? " (קיים)" : ""}` : "✗ " + out.message + (out.error ? " · " + out.error : "")}`);
+        continue;
+      }
+      if (!student) { results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify({ ok: false, message: "כלי לא זמין" }) }); continue; }
       const out = await runStudentTool(u.name, u.input, student, { dryRun: DRY });
       results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out) });
       if (u.name === "cancel_lesson" || u.name === "book_lesson") {
@@ -645,6 +661,42 @@ async function handleLandingLead(req, res, body) {
   }
 }
 
+// --- סדנאות: התראת תשלום מתזמן + הודעות יזומות (אישור מועד / תזכורת / תודה) ---
+function appendToConv(phone, note) {
+  const conv = loadConv(phone);
+  conv.messages.push({ role: "assistant", content: note });
+  saveConv(phone, conv);
+}
+async function handleTazmanPaid(body) {
+  let data;
+  try { data = JSON.parse(body); } catch { return; }
+  const r = await handlePaymentNotification(data, { dryRun: DRY });
+  if (r.ignored || r.rejected) { console.warn(`💳 התראת תשלום מתזמן — לא טופלה: ${r.ignored || r.rejected}`); return; }
+  const b = r.booking;
+  if (!r.first) { console.log(`💳 התראת תשלום חוזרת ${b.payment_request_id} — כבר טופלה`); return; }
+  const text = WORKSHOP_MESSAGES.paid(b);
+  // הלקוח קיבל את הקישור לפני דקות/שעות — בתוך חלון 24 השעות, אז טקסט רגיל עובר.
+  // יש לו גם את ההודעה הזאת אם השיחה לא בהמשך (ניסיון אחד, בלי לחסום את ההתראה לצוות).
+  try { await sendText(b.phone, text, { dryRun: DRY }); } catch (e) { console.error("💳 אישור ללקוח נכשל:", e.message); }
+  appendToConv(b.phone, text + "\n\n(מערכת: המקדמה לסדנה שולמה בתזמן)");
+  const summary = `💳 מקדמה שולמה: ${b.deposit} ₪ מתוך ${b.total} ₪ · ${b.workshop_label} · ${b.participants} משתתפים · מועד מבוקש ${b.requested_date} ${b.requested_time || ""}` +
+    (b.youngest_age != null ? ` · גיל צעיר: ${b.youngest_age}` : "") + (b.old_silver ? ` · כסף ישן: ${b.old_silver}` : "") +
+    (b.occasion ? ` · ${b.occasion}` : "") + ` · ${b.email}` + (b.payment_verified === null ? " · (לא אומת מול דוח התשלומים)" : "") +
+    " · נא לפתוח סדנה בתזמן ולרשום את הלקוח — הבוט ישלח אישור ותזכורת אוטומטית";
+  const n = await notifyTeam("workshops", { name: b.name, phone: "+972" + b.phone.slice(1), summary,
+    text: `💳 מקדמה לסדנה שולמה\nשם: ${b.name}\nטלפון: ${b.phone}\n${summary}` }, { dryRun: DRY });
+  console.log(`💳 ${b.phone} מקדמה ${b.deposit} ₪ שולמה (בקשה ${b.payment_request_id}) → התראה ל-${n.notified.length}${n.errors.length ? " · " + n.errors.join(" ; ") : ""}`);
+}
+const WORKSHOP_TEMPLATES = { confirm: "WORKSHOP_CONFIRM_TEMPLATE", reminder: "WORKSHOP_REMINDER_TEMPLATE", thanks: "WORKSHOP_THANKS_TEMPLATE" };
+async function sendWorkshopMessage(kind, b, text, params) {
+  // הודעה יזומה (ימים אחרי השיחה) → תבנית מאושרת אם הוגדרה; בלי תבנית — טקסט רגיל (יעבור רק בתוך 24 שעות).
+  const template = process.env[WORKSHOP_TEMPLATES[kind]];
+  if (template) await sendTemplate(b.phone, template, process.env.HANDOFF_TEMPLATE_LANG || "he", params, { dryRun: DRY });
+  else await sendText(b.phone, text, { dryRun: DRY });
+  appendToConv(b.phone, text);
+  console.log(`🧵 ${b.phone} הודעת סדנה (${kind}) נשלחה`);
+}
+
 // --- שרת ה-webhook ---
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
@@ -656,6 +708,18 @@ const server = http.createServer((req, res) => {
     if (!file || !fs.existsSync(file)) { res.writeHead(404); res.end("not found"); return; }
     res.writeHead(200, { "content-type": "image/png", "cache-control": "private, max-age=86400" });
     fs.createReadStream(file).pipe(res);
+    return;
+  }
+
+  // התראת תשלום מתזמן (indicator_url). הסוד בנתיב — ההתראה עצמה לא חתומה.
+  if (url.pathname.startsWith("/tazman/paid/")) {
+    if (req.method !== "POST" || url.pathname !== "/tazman/paid/" + webhookSecret()) { res.writeHead(404); res.end("not found"); return; }
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 16384) req.destroy(); });
+    req.on("end", () => {
+      res.writeHead(200); res.end("OK");
+      handleTazmanPaid(body).catch((e) => console.error("💳 tazman paid:", e.message));
+    });
     return;
   }
 
@@ -717,4 +781,10 @@ server.listen(PORT, () => {
   console.log(`server (דני + יהודה) מאזין על :${PORT}  path /webhook`);
   console.log(`מוח: ${process.env.ANTHROPIC_API_KEY ? MODEL : "stub (אין ANTHROPIC_API_KEY)"} · שליחה: ${DRY ? "dry-run" : "חי"} · שיחות: ${CONV_DIR}`);
   checkConnection().then((m) => console.log(m));
+  if (workshopPaymentsEnabled()) {
+    console.log(`סדנאות: קישורי מקדמה פעילים · התראות תשלום ל-${PUBLIC_BASE}/tazman/paid/… · ביקורת גוגל: ${process.env.GOOGLE_REVIEW_URL ? "✓" : "אין GOOGLE_REVIEW_URL (בלי הודעת תודה)"}`);
+    const tick = () => workshopTick(sendWorkshopMessage).catch((e) => console.error("🧵 workshopTick:", e.message));
+    setTimeout(tick, 30_000);
+    setInterval(tick, 10 * 60_000);
+  }
 });
