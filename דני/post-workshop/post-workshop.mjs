@@ -13,6 +13,8 @@
 //   POST_WORKSHOP_HOUR      השעה שבה רץ כל ערב (ברירת מחדל 20)
 //   POST_WORKSHOP_MATCH     מילים בשם הקורס בתזמן שמסמנות סדנה, מופרדות בפסיקים
 //                           (ברירת מחדל "סדנ" — תופס "סדנה", "סדנת", "סדנאות")
+//   POST_WORKSHOP_EXCLUDE   מילים נוספות בשם הקורס שלא שולחים להן, מופרדות בפסיקים.
+//                           נוסף על ALWAYS_EXCLUDE שבקוד, ולא מחליף אותו
 //   POST_WORKSHOP_ONLY_TO   בדיקה: אם מוגדר, שולח רק למספרים האלה (מופרדים בפסיקים),
 //                           ורק אם הם באמת השתתפו בסדנה היום
 //
@@ -28,6 +30,10 @@ import { sendTemplate } from "../whatsapp/send.mjs";
 
 const TZ = "Asia/Jerusalem";
 
+// קבוצות רגישות (משפחות שכולות, פוסט טראומה): הודעת שיווק לא מתאימה להן, ולכן
+// ההחרגה קבועה בקוד ואי אפשר לבטל אותה בטעות דרך משתנה סביבה.
+const ALWAYS_EXCLUDE = ["שכול", "טראומ", "אחים לחיים"];
+
 function settings() {
   const mode = (process.env.POST_WORKSHOP_MODE || "off").trim().toLowerCase();
   return {
@@ -36,6 +42,7 @@ function settings() {
     lang: (process.env.POST_WORKSHOP_TEMPLATE_LANG || "he").trim(),
     hour: Number(process.env.POST_WORKSHOP_HOUR || 20),
     match: (process.env.POST_WORKSHOP_MATCH || "סדנ").split(",").map((s) => s.trim()).filter(Boolean),
+    exclude: [...ALWAYS_EXCLUDE, ...(process.env.POST_WORKSHOP_EXCLUDE || "").split(",").map((s) => s.trim()).filter(Boolean)],
     onlyTo: (process.env.POST_WORKSHOP_ONLY_TO || "").split(",").map((s) => normalizeNumber(s)).filter(Boolean),
   };
 }
@@ -60,7 +67,7 @@ const pickFirst = (c) => (c?.first_name || c?.client?.first_name || "").trim();
  * מחזיר { date, workshops: [{ meeting_id, course, time, participants: [{ client_id, name, phone }] }], skipped: [...] }
  */
 export async function workshopParticipants(date = ymd(new Date()), now = new Date()) {
-  const { match } = settings();
+  const { match, exclude } = settings();
   const all = await meetingsOn(date);
   const workshops = [];
   const skipped = [];
@@ -69,6 +76,7 @@ export async function workshopParticipants(date = ymd(new Date()), now = new Dat
     const time = `${(m.start_time || "").slice(0, 5)}–${(m.end_time || "").slice(0, 5)}`;
     if (m.canceled) { skipped.push({ course, time, why: "בוטל" }); continue; }
     if (!match.some((w) => course.includes(w))) { skipped.push({ course, time, why: "לא סדנה (לפי POST_WORKSHOP_MATCH)" }); continue; }
+    if (exclude.some((w) => course.includes(w))) { skipped.push({ course, time, why: "קבוצה מוחרגת — לא שולחים" }); continue; }
     if (israelTime(m.date, m.end_time || m.start_time) > now) { skipped.push({ course, time, why: "עוד לא הסתיימה" }); continue; }
     const full = await meetingWithClients(m.meeting_id);
     const participants = [];
