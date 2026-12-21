@@ -297,3 +297,26 @@ export function studentNote(student) {
     "- אם כלי מחזיר תקלה — אל תאמר שבוצע. אמור שהמשרד יטפל ויחזור אליו.\n" +
     "- אל תציג ללקוח meeting_id או מונחים טכניים.";
 }
+
+// --- בשביל ההודעה שאחרי הסדנה (דני/post-workshop) — קריאה בלבד ---
+
+/** כל השיעורים/הסדנאות בתאריך אחד (YYYY-MM-DD), כולל מבוטלים. */
+export async function meetingsOn(date) {
+  const out = [];
+  for (let page = 1; page <= 10; page++) {
+    const j = await api("GET", `/course-meetings?filter[date_from]=${date}&filter[date_to]=${date}&items_on_page=100&page=${page}`);
+    out.push(...(j?.data || []));
+    if ((j?.data || []).length < 100) break;
+  }
+  return out;
+}
+
+/** שיעור אחד עם רשימת המשתתפים שלו (clients). */
+export async function meetingWithClients(meetingId) {
+  return (await api("GET", `/course-meetings/${Number(meetingId)}`))?.data || null;
+}
+
+/** פרטי לקוח (שם וטלפון) לפי מזהה — כשרשימת המשתתפים לא כוללת טלפון. */
+export async function clientById(clientId) {
+  return (await api("GET", `/clients/${Number(clientId)}`))?.data || null;
+}

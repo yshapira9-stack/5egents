@@ -11,6 +11,7 @@ import { createLead } from "./crm/client.mjs";
 import { getAvailableSlots } from "./calendar/check-availability.mjs";
 import { bookSlot, suggestedCallback, parseCallback, CALLBACK_WINDOWS } from "./calendar/book-meeting.mjs";
 import { studentModeFor, findStudent, checkConnection, STUDENT_TOOLS, runStudentTool, studentNote } from "./tazman/tazman.mjs";
+import { startPostWorkshopScheduler } from "./post-workshop/post-workshop.mjs";
 
 // server.mjs — "המוח" של המספר העסקי: מאחד את כל הצינורות לבוט שעונה לבד.
 //
@@ -717,4 +718,5 @@ server.listen(PORT, () => {
   console.log(`server (דני + יהודה) מאזין על :${PORT}  path /webhook`);
   console.log(`מוח: ${process.env.ANTHROPIC_API_KEY ? MODEL : "stub (אין ANTHROPIC_API_KEY)"} · שליחה: ${DRY ? "dry-run" : "חי"} · שיחות: ${CONV_DIR}`);
   checkConnection().then((m) => console.log(m));
+  startPostWorkshopScheduler(); // כבוי כברירת מחדל — ראה דני/post-workshop/README.md
 });
