@@ -116,7 +116,7 @@ test("מצבי בטיחות: כבוי, dry, רשימת בדיקה, מכסה, ט�
   assert.equal(out.length, 1);
   assert.equal(startFollowup({ phone: "03-5555555", topic: "studies" }), "not-mobile");
   assert.equal(startFollowup({ phone: "0500000003", topic: "studies" }, { recentChat: true }), "recent-chat");
-  assert.equal(startFollowup({ phone: "0500000003", topic: "jewelry" }), "unknown-topic");
+  assert.equal(startFollowup({ phone: "0500000003", topic: "nope" }), "unknown-topic");
 });
 test("הכתובת לפיקס דורשת סוד", () => {
   setup();
