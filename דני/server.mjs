@@ -13,6 +13,7 @@ import { getAvailableSlots } from "./calendar/check-availability.mjs";
 import { bookSlot, suggestedCallback, parseCallback, CALLBACK_WINDOWS } from "./calendar/book-meeting.mjs";
 import { studentModeFor, findStudent, checkConnection, STUDENT_TOOLS, runStudentTool, studentNote } from "./tazman/tazman.mjs";
 import { startPostWorkshopScheduler } from "./post-workshop/post-workshop.mjs";
+import { onIncoming, handleRequest as handleFollowup, startFollowupScheduler } from "./followup/followup.mjs";
 
 // server.mjs — "המוח" של המספר העסקי: מאחד את כל הצינורות לבוט שעונה לבד.
 //
@@ -268,6 +269,11 @@ function loadConv(phone) {
 function saveConv(phone, conv) {
   fs.mkdirSync(CONV_DIR, { recursive: true });
   fs.writeFileSync(convPath(phone), JSON.stringify(conv, null, 2));
+}
+
+// הלקוח כתב לבוט ב-3 הימים האחרונים (לפי הקובץ של השיחה) — אין צורך במעקב.
+function recentChat(phone) {
+  try { return Date.now() - fs.statSync(convPath(phone)).mtimeMs < 3 * 864e5; } catch { return false; }
 }
 
 // --- מוח דני: Claude API (raw fetch); stub כשאין מפתח ---
@@ -571,8 +577,19 @@ async function processMessageNow(all, phone) {
 
   const conv = loadConv(phone);
   const history = conv.messages;
+  // מעקב אוטומטי: כל הודעה מהלקוח עוצרת את הסדרה. תקלה כאן לא חוסמת את התשובה ללקוח.
+  let followup = {};
+  try { followup = onIncoming(phone, all.media?.id ? "" : message); }
+  catch (e) { console.error("followup:", e.message); }
+  if (followup.optOut) {
+    await sendText(phone, "הסרנו אתכם, ולא תקבלו מאיתנו עוד הודעות מעקב. אם תרצו משהו בעתיד, אפשר תמיד לכתוב לנו כאן.", { dryRun: DRY });
+    return;
+  }
+  if (followup.agent && !conv.agent) conv.agent = followup.agent;
   if (all.media?.id) history.push({ role: "user", ...(await receiveClientFile(all.media, phone, conv)) });
   else history.push({ role: "user", content: String(message || "") });
+
+  if (followup.note) history[history.length - 1].content = followup.note + "\n\n" + history[history.length - 1].content;
 
   const student = await identifyStudent(phone, conv);
   const ctx = { student, phone, notes: [] };
@@ -737,6 +754,20 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // פיקס קורא לכאן כשסטטוס של פנייה משתנה — ראה דני/followup/README.md
+  if (url.pathname === "/followup" && ["GET", "POST"].includes(req.method)) {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 8192) req.destroy(); });
+    req.on("end", () => {
+      try {
+        const params = { ...(body ? parseBody(body, req.headers["content-type"] || "") : {}), ...Object.fromEntries(url.searchParams) };
+        const r = handleFollowup(params, req.headers, { recentChat });
+        res.writeHead(r.code, { "Content-Type": "text/plain" }); res.end(r.body);
+      } catch (e) { console.error("followup:", e.message); res.writeHead(500); res.end("error"); }
+    });
+    return;
+  }
+
   if (url.pathname !== "/webhook") { res.writeHead(404); res.end("not found"); return; }
 
   if (req.method === "GET") {
@@ -779,6 +810,7 @@ server.listen(PORT, () => {
   console.log(`server (דני + יהודה) מאזין על :${PORT}  path /webhook`);
   console.log(`מוח: ${process.env.ANTHROPIC_API_KEY ? MODEL : "stub (אין ANTHROPIC_API_KEY)"} · שליחה: ${DRY ? "dry-run" : "חי"} · שיחות: ${CONV_DIR}`);
   checkConnection().then((m) => console.log(m));
+  startFollowupScheduler(); // כבוי כברירת מחדל — ראה דני/followup/README.md
   startPostWorkshopScheduler(); // כבוי כברירת מחדל — ראה דני/post-workshop/README.md
 });
 

@@ -71,10 +71,11 @@ export async function sendTemplate(to, name, lang, params = [], { dryRun = false
     template: {
       name,
       language: { code: lang },
-      components: [{
+      // תבנית בלי משתנים: בלי components בכלל.
+      ...(params.length ? { components: [{
         type: "body",
         parameters: params.map((p) => ({ type: "text", text: String(p).replace(/\s*\n+\s*/g, " · ").replace(/ {4,}/g, " ") })),
-      }],
+      }] } : {}),
     },
   };
   if (dryRun) return printDry("template", to, payload);
