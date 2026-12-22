@@ -53,10 +53,14 @@ export function parseD360Body(json) {
   const message =
     msg.text?.body ??
     (msg.type && msg.type !== "text" ? `[${msg.type}]` : "");
+  // תמונה או קובץ (למשל PDF של עיצוב): המזהה להורדה + הכיתוב שהלקוח צירף.
+  const m = msg.type === "image" ? msg.image : msg.type === "document" ? msg.document : null;
+  const media = m?.id ? { id: m.id, kind: msg.type, caption: m.caption || "" } : null;
   return {
     name: contact?.profile?.name || "",
     phone: msg.from || "",
-    message,
+    message: media?.caption || message,
+    ...(media ? { media } : {}),
   };
 }
 

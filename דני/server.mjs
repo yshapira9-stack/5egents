@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
 import { loadEnv, PROJECT_ROOT, normalizeNumber } from "./lib/env.mjs";
 import { sendText, sendImage } from "./whatsapp/send.mjs";
+import { downloadMedia, sniffType, forModel } from "./whatsapp/media.mjs";
 import { parseBody, FIELD_ALIASES, pick, authorized } from "./whatsapp/receive.mjs";
 import { handleLead, alertTeam, resolveDomain, formatSlot } from "./handoff.mjs";
 import { createLead } from "./crm/client.mjs";
@@ -45,7 +46,8 @@ const IMG_DIR = resolve(CONV_DIR, "..", "images");
 const PUBLIC_BASE = (process.env.PUBLIC_BASE_URL ||
   (process.env.RAILWAY_PUBLIC_DOMAIN ? "https://" + process.env.RAILWAY_PUBLIC_DOMAIN : `http://localhost:${PORT}`))
   .replace(/\/$/, "");
-const IMG_NAME_RE = /^[a-f0-9]{32}(?:[a-f0-9]{8})?\.png$/;
+const IMG_NAME_RE = /^[a-f0-9]{32}(?:[a-f0-9]{8})?\.(png|jpg|webp|pdf)$/;
+const MIME = { png: "image/png", jpg: "image/jpeg", webp: "image/webp", pdf: "application/pdf" };
 
 // שם הקובץ = 8 תווים קבועים ללקוח (hash) + 32 אקראיים. כך אפשר למצוא את התמונות
 // של לקוח גם מהדיסק, בלי לסמוך רק על השדה images בקובץ השיחה.
@@ -58,6 +60,50 @@ function publishImage(file, phone) {
   fs.copyFileSync(file, resolve(IMG_DIR, name));
   return `${PUBLIC_BASE}/img/${name}`;
 }
+// --- תמונות וקבצים שהלקוח שולח: נשמרים ליד השיחות, והסוכן רואה אותם ---
+const CLIENT_FILES_IN_CONTEXT = 4; // כמה קבצים אחרונים הסוכן רואה בכל תור
+const MEDIA_FAILED_NOTE = "(הערת מערכת: הלקוח שלח קובץ, אבל לא הצלחנו לפתוח אותו. אמור לו זאת, אל תתאר מה יש בו, " +
+  "ובקש לשלוח שוב כתמונה רגילה או PDF)";
+// מחזיר את תוכן ההודעה להיסטוריה (טקסט), ואם הקובץ נשמר — גם את שמו.
+async function receiveClientFile(media, phone, conv) {
+  const caption = media.caption ? `\n${media.caption}` : "";
+  try {
+    const buffer = await downloadMedia(media.id);
+    const type = sniffType(buffer);
+    if (!type) throw new Error("unsupported file type");
+    fs.mkdirSync(IMG_DIR, { recursive: true });
+    const file = phoneTag(phone) + randomBytes(16).toString("hex") + "." + type.ext;
+    fs.writeFileSync(resolve(IMG_DIR, file), buffer);
+    (conv.images ||= []).push({ at: new Date().toISOString(), url: `${PUBLIC_BASE}/img/${file}`, from: "client" });
+    console.log(`📎 ${normalizeNumber(phone)} שלח/ה ${type.ext} — נשמר`);
+    return { content: `(הלקוח שלח ${type.ext === "pdf" ? "קובץ PDF" : "תמונה"})${caption}`, file };
+  } catch (e) {
+    console.error("client media failed:", e.message);
+    return { content: MEDIA_FAILED_NOTE + caption };
+  }
+}
+// ההיסטוריה בפורמט של Claude: הקבצים האחרונים מצורפים, הישנים נשארים כטקסט בלבד.
+async function toModelMessages(history) {
+  const recent = new Set(history.filter((m) => m.file).slice(-CLIENT_FILES_IN_CONTEXT));
+  return Promise.all(history.map(async (m) => {
+    const plain = { role: m.role, content: m.content };
+    if (!recent.has(m) || !IMG_NAME_RE.test(m.file)) return plain;
+    try {
+      const raw = fs.readFileSync(resolve(IMG_DIR, m.file));
+      const ready = await forModel(raw, sniffType(raw));
+      if (!ready) throw new Error("too large for model");
+      return { role: m.role, content: [
+        { type: ready.mime === "application/pdf" ? "document" : "image",
+          source: { type: "base64", media_type: ready.mime, data: ready.buffer.toString("base64") } },
+        { type: "text", text: m.content },
+      ] };
+    } catch (e) {
+      console.error("client file unreadable:", e.message);
+      return { role: m.role, content: m.content + "\n(הערת מערכת: הקובץ נשמר לצוות, אבל אינך רואה אותו — אל תתאר אותו)" };
+    }
+  }));
+}
+
 // קישורים לתמונות האחרונות של הלקוח: מהשיחה, ואם אין — מהתיקייה עצמה.
 function recentImageLinks(phone, conv, n = 3) {
   if (conv.images?.length) return conv.images.slice(-n).map((i) => i.url);
@@ -149,6 +195,8 @@ const SHARED_OPS =
   "- אם מתברר שהפונה בעצם מחפש את התחום של העמית, כתוב משפט קצר שאתה מעביר אותו, " +
   "ובשורה נפרדת פלוט [[HANDOFF: dani]] או [[HANDOFF: yehuda]]. השרת יעביר את השיחה. " +
   "אל תזכיר את ההנחיה ללקוח.\n" +
+  "- הלקוח יכול לשלוח תמונה או PDF (רפרנס, סקיצה, עיצוב, תכשיט קיים), ואתה רואה אותם. התייחס למה שבאמת " +
+  "רואים שם, ואם משהו לא ברור — שאל. הקבצים מצורפים אוטומטית לליד שהצוות מקבל, אז תאר אותם בקצרה ב-summary.\n" +
   "- אין לך גישה לכלים או קבצים מהשרת — אל תבטיח פעולה שאתה לא מבצע בפועל.\n" +
   "- **העברה לאדם אמיתי (Handoff):** כשסיימת לאסוף את הפרטים והפונה מעוניין/ת שיחזרו " +
   "אליו/ה — שאל מתי נוח שיחזרו, ואז פלוט בשורה נפרדת, פעם אחת, הנחיה בפורמט JSON:\n" +
@@ -264,13 +312,25 @@ async function callAgent(agent, history, ctx = {}) {
     { type: "text", text: todayNote() },
   ];
   if (student) system.push({ type: "text", text: studentNote(student) });
-  const messages = [...history];
+  let messages = await toModelMessages(history);
   let reply = "";
   for (let round = 0; round < 6; round++) {
-    const data = await callClaudeRaw({
+    const ask = () => callClaudeRaw({
       model: MODEL, max_tokens: 2000, system, thinking: { type: "adaptive" }, messages,
       ...(student ? { tools: STUDENT_TOOLS } : {}),
     });
+    let data;
+    try { data = await ask(); }
+    catch (e) {
+      // קובץ פגום או PDF נעול: מוציאים את הקובץ האחרון מההיסטוריה, אחרת כל הודעה הבאה תיכשל.
+      const bad = round === 0 && /invalid_request|too_large/.test(e.message) ? history.filter((m) => m.file).pop() : null;
+      if (!bad) throw e;
+      console.error("client file rejected by model:", e.message);
+      delete bad.file;
+      bad.content += "\n" + MEDIA_FAILED_NOTE;
+      messages = await toModelMessages(history);
+      data = await ask();
+    }
     const uses = (data.content || []).filter((b) => b.type === "tool_use");
     if (data.stop_reason !== "tool_use" || !uses.length) { reply = textOf(data); break; }
     messages.push({ role: "assistant", content: data.content });
@@ -511,7 +571,8 @@ async function processMessageNow(all, phone) {
 
   const conv = loadConv(phone);
   const history = conv.messages;
-  history.push({ role: "user", content: String(message || "") });
+  if (all.media?.id) history.push({ role: "user", ...(await receiveClientFile(all.media, phone, conv)) });
+  else history.push({ role: "user", content: String(message || "") });
 
   const student = await identifyStudent(phone, conv);
   const ctx = { student, phone, notes: [] };
@@ -650,12 +711,12 @@ async function handleLandingLead(req, res, body) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
 
-  // תמונות עיצוב לצוות: /img/<32 hex>.png בלבד (בלי ניווט בתיקיות).
+  // תמונות עיצוב וקבצים מלקוחות, לצוות: /img/<hex>.<png|jpg|webp|pdf> בלבד (בלי ניווט בתיקיות).
   const img = url.pathname.match(/^\/img\/([^/]+)$/);
   if (img && req.method === "GET") {
     const file = IMG_NAME_RE.test(img[1]) ? resolve(IMG_DIR, img[1]) : null;
     if (!file || !fs.existsSync(file)) { res.writeHead(404); res.end("not found"); return; }
-    res.writeHead(200, { "content-type": "image/png", "cache-control": "private, max-age=86400" });
+    res.writeHead(200, { "content-type": MIME[file.split(".").pop()], "x-content-type-options": "nosniff", "cache-control": "private, max-age=86400" });
     fs.createReadStream(file).pipe(res);
     return;
   }
@@ -720,3 +781,22 @@ server.listen(PORT, () => {
   checkConnection().then((m) => console.log(m));
   startPostWorkshopScheduler(); // כבוי כברירת מחדל — ראה דני/post-workshop/README.md
 });
+
+// --- כיבוי מסודר ---
+// בכל פריסה Railway עוצר את הגרסה הישנה עם SIGTERM. בלי טיפול, היציאה נרשמת
+// כ-"Deploy Crashed", ומי שכתב באותו רגע לא מקבל תשובה. כאן מסיימים את ההודעות
+// שכבר בעיבוד ויוצאים נקי. (ב-Railway צריך להגדיר RAILWAY_DEPLOYMENT_DRAINING_SECONDS.)
+let stopping = false;
+async function shutdown(signal) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`${signal}: עוצר, ${queues.size} שיחות בעיבוד`);
+  server.close();
+  const deadline = Date.now() + 110_000;
+  while (queues.size && Date.now() < deadline) {
+    await Promise.race([Promise.allSettled([...queues.values()]), new Promise((r) => setTimeout(r, 1000))]);
+  }
+  process.exit(0);
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
