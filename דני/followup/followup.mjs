@@ -173,13 +173,25 @@ export async function runFollowups({ now = new Date(), send = sendTemplate } = {
 
 const same = (a, b) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
+// זרימת עבודה בפיקס שולחת את שדות הפנייה בשמות שלה, ולכן אם אין phone מחפשים את הנייד בין הערכים.
+export function findPhone(params) {
+  if (params.phone) return normalizeNumber(params.phone);
+  const values = (v) => (v && typeof v === "object" ? Object.values(v).flatMap(values) : [v]);
+  const found = new Set(values({ ...params, secret: "" })
+    .filter((v) => ["string", "number"].includes(typeof v) && /^[+\d\s().-]+$/.test(String(v)))
+    .map(normalizeNumber).filter((v) => MOBILE_RE.test(v)));
+  return found.size === 1 ? [...found][0] : ""; // שני מספרים שונים: לא מנחשים
+}
+
 /** /followup — הכתובת שפיקס קורא לה. params: event, phone, topic. הסוד: x-followup-secret או secret. */
 export function handleRequest(params, headers, { recentChat = () => false } = {}) {
   const { secret, mode } = settings();
   if (mode === "off" || !secret) return { code: 404, body: "not found" };
   if (!same(String(headers["x-followup-secret"] || params.secret || ""), secret)) return { code: 401, body: "unauthorized" };
-  const to = normalizeNumber(params.phone);
+  const to = findPhone(params);
   let result;
+  // רק שמות השדות, בלי ערכים: עוזר לראות מה פיקס שולח בלי לרשום פרטי לקוח
+  if (!to) console.warn(`מעקב: לא נמצא טלפון. שדות: ${Object.keys(params).filter((k) => k !== "secret").join(", ").slice(0, 200)}`);
   if (params.event === "start") result = startFollowup({ phone: to, topic: params.topic }, { recentChat: recentChat(to) });
   else if (params.event === "stop") result = stopFollowup({ phone: to });
   else return { code: 400, body: "bad event" };

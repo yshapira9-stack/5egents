@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { startFollowup, stopFollowup, onIncoming, runFollowups, handleRequest } from "./followup.mjs";
+import { startFollowup, stopFollowup, onIncoming, runFollowups, handleRequest, findPhone } from "./followup.mjs";
 import { SERIES, DAYS } from "./messages.mjs";
 
 const A = "972500000001", B = "972500000002";
@@ -125,4 +125,18 @@ test("הכתובת לפיקס דורשת סוד", () => {
   assert.equal(handleRequest({ event: "stop", phone: A }, { "x-followup-secret": "s" }).body, "stopped");
   setup({ FOLLOWUP_SECRET: "" });
   assert.equal(handleRequest({ event: "start", phone: A, topic: "studies", secret: "" }, {}).code, 404);
+});
+
+test("הטלפון נמצא גם כשפיקס שולח אותו בשם שדה אחר, ובלי לנחש בין שניים", () => {
+  setup();
+  assert.equal(findPhone({ phone: "050-000-0001" }), A);
+  assert.equal(findPhone({ event: "start", cf_123: "050-0000001", record: "38280631", email: "a@b.c" }), A);
+  assert.equal(findPhone({ data: { mobile: "+972 50 000 0001" } }), A);
+  assert.equal(findPhone({ a: "0500000001", b: "0500000002" }), "");
+  assert.equal(findPhone({ a: "שלום 0500000001" }), "");
+  assert.equal(findPhone({}), "");
+  const h = { "x-followup-secret": "s" };
+  assert.equal(handleRequest({ event: "start", topic: "studies", cf_9: "0500000001" }, h).body, "started");
+  assert.equal(handleRequest({ event: "stop", cf_9: "0500000001" }, h).body, "stopped");
+  assert.equal(handleRequest({ event: "start", topic: "studies" }, h).body, "not-mobile");
 });
