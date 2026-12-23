@@ -14,6 +14,9 @@ import { bookSlot, suggestedCallback, parseCallback, CALLBACK_WINDOWS } from "./
 import { studentModeFor, findStudent, checkConnection, STUDENT_TOOLS, runStudentTool, studentNote } from "./tazman/tazman.mjs";
 import { startPostWorkshopScheduler } from "./post-workshop/post-workshop.mjs";
 import { onIncoming, handleRequest as handleFollowup, startFollowupScheduler } from "./followup/followup.mjs";
+import { alertBrainFailure } from "./ops/brain-alert.mjs";
+import { runCompareOnce } from "./ops/compare-models.mjs";
+import { costOf } from "./ops/usage.mjs";
 
 // server.mjs — "המוח" של המספר העסקי: מאחד את כל הצינורות לבוט שעונה לבד.
 //
@@ -322,7 +325,7 @@ async function callAgent(agent, history, ctx = {}) {
   let reply = "";
   for (let round = 0; round < 6; round++) {
     const ask = () => callClaudeRaw({
-      model: MODEL, max_tokens: 2000, system, thinking: { type: "adaptive" }, messages,
+      model: ctx.model || MODEL, max_tokens: 2000, system, thinking: { type: "adaptive" }, messages,
       ...(student ? { tools: STUDENT_TOOLS } : {}),
     });
     let data;
@@ -337,6 +340,7 @@ async function callAgent(agent, history, ctx = {}) {
       messages = await toModelMessages(history);
       data = await ask();
     }
+    if (data.usage) ctx.usage?.push(data.usage);
     const uses = (data.content || []).filter((b) => b.type === "tool_use");
     if (data.stop_reason !== "tool_use" || !uses.length) { reply = textOf(data); break; }
     messages.push({ role: "assistant", content: data.content });
@@ -592,7 +596,7 @@ async function processMessageNow(all, phone) {
   if (followup.note) history[history.length - 1].content = followup.note + "\n\n" + history[history.length - 1].content;
 
   const student = await identifyStudent(phone, conv);
-  const ctx = { student, phone, notes: [] };
+  const ctx = { student, phone, notes: [], usage: [] };
 
   if (!conv.agent) {
     conv.agent = await routeNewConversation(history);
@@ -621,7 +625,16 @@ async function processMessageNow(all, phone) {
     } else {
       reply = handoff.text;
     }
-  } catch (e) { console.error("brain error:", e.message); reply = "סליחה, יש לי תקלה רגעית 🙏 אחזור אליך עוד רגע."; }
+  } catch (e) {
+    console.error("brain error:", e.message);
+    reply = "סליחה, יש לי תקלה רגעית 🙏 אחזור אליך עוד רגע.";
+    // בלי await: ההתראה לא מעכבת את התשובה ללקוח.
+    alertBrainFailure({ clientPhone: phone, agentLabel: AGENTS[conv.agent].label, error: e.message }, { dryRun: DRY })
+      .then((r) => console.log(`⚠️ התראת תקלה → ${r.skipped ? "דילוג: " + r.skipped : r.sent + " נמענים"}` + (r.errors?.length ? " · " + r.errors.join(" ; ").slice(0, 300) : "")))
+      .catch((err) => console.error("brain alert failed:", err.message));
+  }
+  const cost = costOf(MODEL, ctx.usage);
+  if (cost) console.log(`🧮 עלות תשובה: $${cost.toFixed(4)}`);
 
   // הצעת זמנים מהיומן: [[SLOTS: domain]] → רשימה ממוספרת ללקוח + הערת ISO בהיסטוריה.
   let slotsNote = "";
@@ -812,6 +825,10 @@ server.listen(PORT, () => {
   checkConnection().then((m) => console.log(m));
   startFollowupScheduler(); // כבוי כברירת מחדל — ראה דני/followup/README.md
   startPostWorkshopScheduler(); // כבוי כברירת מחדל — ראה דני/post-workshop/README.md
+  runCompareOnce(async (agent, history, model) => { // כבוי כברירת מחדל — ראה דני/ops/README.md
+    const ctx = { model, usage: [] };
+    return { reply: await callAgent(agent, history, ctx), usage: ctx.usage };
+  }, resolve(CONV_DIR, "..", "model-compare-done.txt")).catch((e) => console.error("model compare:", e.message));
 });
 
 // --- כיבוי מסודר ---
