@@ -14,6 +14,7 @@ import { bookSlot, suggestedCallback, parseCallback, CALLBACK_WINDOWS } from "./
 import { studentModeFor, findStudent, checkConnection, STUDENT_TOOLS, runStudentTool, studentNote } from "./tazman/tazman.mjs";
 import { startPostWorkshopScheduler } from "./post-workshop/post-workshop.mjs";
 import { onIncoming, handleRequest as handleFollowup, startFollowupScheduler } from "./followup/followup.mjs";
+import { handleDelivered, startReviewScheduler } from "./jewelry-review/jewelry-review.mjs";
 import { alertBrainFailure } from "./ops/brain-alert.mjs";
 import { runCompareOnce } from "./ops/compare-models.mjs";
 import { costOf } from "./ops/usage.mjs";
@@ -774,7 +775,7 @@ const server = http.createServer((req, res) => {
     req.on("end", () => {
       try {
         const params = { ...(body ? parseBody(body, req.headers["content-type"] || "") : {}), ...Object.fromEntries(url.searchParams) };
-        const r = handleFollowup(params, req.headers, { recentChat });
+        const r = params.event === "delivered" ? handleDelivered(params, req.headers) : handleFollowup(params, req.headers, { recentChat });
         res.writeHead(r.code, { "Content-Type": "text/plain" }); res.end(r.body);
       } catch (e) { console.error("followup:", e.message); res.writeHead(500); res.end("error"); }
     });
@@ -824,6 +825,7 @@ server.listen(PORT, () => {
   console.log(`מוח: ${process.env.ANTHROPIC_API_KEY ? MODEL : "stub (אין ANTHROPIC_API_KEY)"} · שליחה: ${DRY ? "dry-run" : "חי"} · שיחות: ${CONV_DIR}`);
   checkConnection().then((m) => console.log(m));
   startFollowupScheduler(); // כבוי כברירת מחדל — ראה דני/followup/README.md
+  startReviewScheduler(); // כבוי כברירת מחדל — ראה דני/jewelry-review/README.md
   startPostWorkshopScheduler(); // כבוי כברירת מחדל — ראה דני/post-workshop/README.md
   runCompareOnce(async (agent, history, model) => { // כבוי כברירת מחדל — ראה דני/ops/README.md
     const ctx = { model, usage: [] };

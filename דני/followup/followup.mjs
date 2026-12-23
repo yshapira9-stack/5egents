@@ -16,7 +16,7 @@ const DAY_MS = 864e5;
 const MIN_GAP_DAYS = 2;       // לפחות יומיים בין הודעה להודעה, גם אם שבת דחתה אחת מהן
 const REENTRY_DAYS = 30;      // מי שסיים סדרה לא נכנס לחדשה לפני שעברו 30 יום
 const MAX_ATTEMPTS = 3;
-const MOBILE_RE = /^9725\d{8}$/;
+export const MOBILE_RE = /^9725\d{8}$/;
 const list = (v) => String(v || "").split(",").map((s) => s.trim()).filter(Boolean);
 
 function settings() {
@@ -110,7 +110,10 @@ export function onIncoming(phone, message, { now = new Date() } = {}) {
   return { agent: SERIES[p.topic].agent, note: `(הערת מערכת: הלקוח עונה להודעת מעקב ששלחנו לו: "${last.text}")` };
 }
 
-function sendingDay(now, s) {
+/** מי שביקש הסרה לא מקבל שום הודעה יזומה. */
+export const isOptedOut = (to) => !!read().optedOut[to];
+
+export function sendingDay(now, s) {
   const day = ymd(now);
   return weekday(day) <= 4 && !s.skipDates.includes(day) && hourOf(now) >= s.hour && hourOf(now) < 19; // ראשון עד חמישי
 }
@@ -171,7 +174,7 @@ export async function runFollowups({ now = new Date(), send = sendTemplate } = {
   return r;
 }
 
-const same = (a, b) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
+export const same = (a, b) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
 // זרימת עבודה בפיקס שולחת את שדות הפנייה בשמות שלה, ולכן אם אין phone מחפשים את הנייד בין הערכים.
 export function findPhone(params) {
