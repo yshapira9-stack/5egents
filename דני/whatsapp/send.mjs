@@ -61,6 +61,27 @@ export async function sendText(to, body, { dryRun = false } = {}) {
   });
 }
 
+// הודעה עם עד 3 כפתורים (מותר רק בתוך 24 שעות מההודעה האחרונה של הלקוח, כמו טקסט רגיל).
+export async function sendButtons(to, body, buttons, { dryRun = false } = {}) {
+  const payload = {
+    messaging_product: "whatsapp",
+    to: normalizeNumber(to),
+    type: "interactive",
+    interactive: {
+      type: "button",
+      body: { text: body },
+      action: { buttons: buttons.slice(0, 3).map((b) => ({ type: "reply", reply: { id: b.id, title: b.title } })) },
+    },
+  };
+  if (dryRun) return printDry("buttons", to, payload);
+  assertConfigured();
+  return api("messages", {
+    method: "POST",
+    headers: { "D360-API-KEY": config.apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
 // שליחת תבנית מאושרת (Template) — נדרש כשהנמען לא כתב לעסק ב-24 השעות האחרונות.
 // params: מערך ערכים ל-{{1}}, {{2}}... בגוף התבנית (בלי ירידות שורה — מגבלת Meta).
 export async function sendTemplate(to, name, lang, params = [], { dryRun = false } = {}) {

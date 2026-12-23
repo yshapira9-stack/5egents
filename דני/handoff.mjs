@@ -110,6 +110,13 @@ export async function handleLead({ lead, agent, clientPhone, leadsDir }, { dryRu
     lead.email && `מייל: ${lead.email}`,
     lead.preferred_time && `נוח לחזור: ${lead.preferred_time}`,
   ].filter(Boolean).join(" | "), 900); // מקום גם לקישורי תמונות (גוף תבנית וואטסאפ מוגבל ל-1024 תווים)
+  // להתראה בוואטסאפ: רק מה שצריך כדי להרים טלפון. הפירוט המלא נמצא בפיקס (summary).
+  const brief = oneLine([
+    oneLine(lead.short || lead.summary, 160),
+    meeting,
+    callback,
+    Array.isArray(lead.images) && lead.images.length ? `🖼️ ${lead.images[lead.images.length - 1]}` : null,
+  ].filter(Boolean).join(" | "), 500);
   const result = { domain, file: null, crm: null, notified: [], errors: [] };
 
   // 1. קובץ ליד
@@ -131,8 +138,8 @@ export async function handleLead({ lead, agent, clientPhone, leadsDir }, { dryRu
   } catch (e) { result.errors.push("crm: " + e.message); }
 
   // 3. התראה לאנשי הקשר
-  const text = `🔔 ליד חדש — ${d.label}\nשם: ${name}\nטלפון: ${phone}\nתקציר: ${summary}\nנא לחזור ללקוח/ה בהקדם.`;
-  const n = await notifyTeam(domain, { name, phone, summary, text }, { dryRun });
+  const text = `🔔 ליד חדש — ${d.label}\nשם: ${name}\nטלפון: ${phone}\nתקציר: ${brief}`;
+  const n = await notifyTeam(domain, { name, phone, summary: brief, text }, { dryRun });
   result.notified.push(...n.notified);
   result.errors.push(...n.errors);
   return result;

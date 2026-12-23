@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
 import { loadEnv, PROJECT_ROOT, normalizeNumber } from "./lib/env.mjs";
-import { sendText, sendImage } from "./whatsapp/send.mjs";
+import { sendText, sendImage, sendButtons } from "./whatsapp/send.mjs";
 import { downloadMedia, sniffType, forModel } from "./whatsapp/media.mjs";
 import { parseBody, FIELD_ALIASES, pick, authorized } from "./whatsapp/receive.mjs";
 import { handleLead, alertTeam, resolveDomain, formatSlot } from "./handoff.mjs";
@@ -14,6 +14,7 @@ import { bookSlot, suggestedCallback, parseCallback, CALLBACK_WINDOWS } from "./
 import { studentModeFor, findStudent, checkConnection, STUDENT_TOOLS, runStudentTool, studentNote } from "./tazman/tazman.mjs";
 import { startPostWorkshopScheduler } from "./post-workshop/post-workshop.mjs";
 import { onIncoming, handleRequest as handleFollowup, startFollowupScheduler } from "./followup/followup.mjs";
+import { quickReply, BUTTONS } from "./quick/quick-replies.mjs";
 import { alertBrainFailure } from "./ops/brain-alert.mjs";
 import { runCompareOnce } from "./ops/compare-models.mjs";
 import { costOf } from "./ops/usage.mjs";
@@ -206,7 +207,7 @@ const SHARED_OPS =
   "אליו/ה — שאל מתי נוח שיחזרו, ואז פלוט בשורה נפרדת, פעם אחת, הנחיה בפורמט JSON:\n" +
   "  [[LEAD: {\"domain\": \"jewelry|studies|workshops\", \"name\": \"...\", \"email\": \"...\", " +
   "\"city\": \"...\", \"interest\": \"...\", \"source\": \"...\", \"preferred_time\": \"...\", \"summary\": \"תקציר קצר של " +
-  "כל מה שסוכם\"}]]\n" +
+  "כל מה שסוכם\", \"short\": \"עד 15 מילים לצוות: מה רוצה, תקציב, מתי צריך\"}]]\n" +
   "  (שדה שלא ידוע — השאר ריק. הטלפון נלקח אוטומטית מהוואטסאפ.) השרת ידחוף את הליד " +
   "ל-CRM וישלח התראה לצוות. אחרי ההנחיה אפשר לומר ללקוח בביטחון שהפרטים הועברו " +
   "ושיחזרו אליו/ה. אל תזכיר את ההנחיה ללקוח.\n" +
@@ -590,12 +591,24 @@ async function processMessageNow(all, phone) {
     return;
   }
   if (followup.agent && !conv.agent) conv.agent = followup.agent;
+  const student = await identifyStudent(phone, conv);
+  // תשובה קבועה לשאלה פשוטה: מיידי ובלי לקרוא ל-Claude (דני/quick).
+  const quick = all.media?.id || followup.note ? null : quickReply(message, conv, { student: Boolean(student) });
+  if (quick?.agent) conv.agent = quick.agent;
+  if (quick && (quick.text || quick.silent)) {
+    history.push({ role: "user", content: String(message) });
+    if (quick.text) history.push({ role: "assistant", content: quick.text });
+    saveConv(phone, conv);
+    if (quick.buttons) await sendButtons(phone, quick.text, quick.buttons, { dryRun: DRY });
+    else if (quick.text) await sendText(phone, quick.text, { dryRun: DRY });
+    console.log(`💬 ${normalizeNumber(phone)} → תשובה קבועה: ${quick.key}`);
+    return;
+  }
   if (all.media?.id) history.push({ role: "user", ...(await receiveClientFile(all.media, phone, conv)) });
   else history.push({ role: "user", content: String(message || "") });
 
   if (followup.note) history[history.length - 1].content = followup.note + "\n\n" + history[history.length - 1].content;
 
-  const student = await identifyStudent(phone, conv);
   const ctx = { student, phone, notes: [], usage: [] };
 
   if (!conv.agent) {
@@ -605,7 +618,7 @@ async function processMessageNow(all, phone) {
       // לא ברור למי — שאלת הבהרה אחת, והניתוב ינסה שוב בהודעה הבאה.
       history.push({ role: "assistant", content: CLARIFY });
       saveConv(phone, conv);
-      await sendText(phone, CLARIFY, { dryRun: DRY });
+      await sendButtons(phone, CLARIFY, BUTTONS, { dryRun: DRY });
       console.log(`💬 ${normalizeNumber(phone)} → ניתוב: שאלת הבהרה`);
       return;
     }

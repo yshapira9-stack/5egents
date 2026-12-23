@@ -52,6 +52,7 @@ export function parseD360Body(json) {
   const contact = value.contacts?.[0];
   const message =
     msg.text?.body ??
+    msg.interactive?.button_reply?.title ?? // לחיצה על כפתור
     (msg.type && msg.type !== "text" ? `[${msg.type}]` : "");
   // תמונה או קובץ (למשל PDF של עיצוב): המזהה להורדה + הכיתוב שהלקוח צירף.
   const m = msg.type === "image" ? msg.image : msg.type === "document" ? msg.document : null;
