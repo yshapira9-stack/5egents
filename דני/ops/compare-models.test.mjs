@@ -30,7 +30,7 @@ test("כבוי כברירת מחדל, ורץ פעם אחת לכל ערך", async
   const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "mc-")), "m");
   let n = 0;
   const ask = async () => { n++; return { reply: "", usage: [] }; };
-  const o = { log() {}, cases: [CASES[1]], models: [MODELS[0]] };
+  const o = { log() {}, cases: [{ agent: "dani", say: ["היי"] }], models: [MODELS[0]] };
   process.env.ANTHROPIC_API_KEY = "test";
   delete process.env.MODEL_COMPARE;
   assert.equal(await runCompareOnce(ask, marker, o), false);
