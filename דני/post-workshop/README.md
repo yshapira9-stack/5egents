@@ -67,6 +67,8 @@ https://g.page/r/CXfMKOR4e0XXEBM/review
 | `POST_WORKSHOP_TEMPLATE` | — | שם התבנית המאושרת (חובה ב-`send`) |
 | `POST_WORKSHOP_TEMPLATE_LANG` | `he` | שפת התבנית |
 | `POST_WORKSHOP_HOUR` | `20` | השעה בערב (שעון ישראל) |
+| `POST_WORKSHOP_NEXT_DAY_TEMPLATE` | — | תבנית לסדנאות שנגמרות אחרי `POST_WORKSHOP_HOUR`, עם "אתמול" במקום "היום". ריק = לא שולחים להן |
+| `POST_WORKSHOP_NEXT_DAY_HOUR` | `10` | השעה למחרת (שעון ישראל) |
 | `POST_WORKSHOP_MATCH` | `סדנ` | מילים בשם הקורס בתזמן שמסמנות סדנה, מופרדות בפסיקים |
 | `POST_WORKSHOP_EXCLUDE` | — | מילים נוספות להחרגה, מופרדות בפסיקים (נוסף על ההחרגה הקבועה) |
 | `POST_WORKSHOP_ONLY_TO` | — | בדיקה: שולח רק למספרים האלה |
